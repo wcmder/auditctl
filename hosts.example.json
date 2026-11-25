@@ -1,0 +1,18 @@
+{
+  "hosts": {
+    "audit-admin": {
+      "hostname": "203.0.113.10",
+      "port": 22,
+      "username": "wder",
+      "keyring_service": "auditctl",
+      "auth_type": "password"
+    },
+    "audit-vm": {
+      "hostname": "203.0.113.10",
+      "port": 22,
+      "username": "auditor",
+      "keyring_service": "auditctl",
+      "auth_type": "ssh-key"
+    }
+  }
+}

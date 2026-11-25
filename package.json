@@ -1,0 +1,9 @@
+{
+  "name": "auditctl",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": { "auditctl": "src/cli.js" },
+  "scripts": { "test": "node --test", "start": "node src/cli.js" },
+  "engines": { "node": ">=22" }
+}
