@@ -74,7 +74,7 @@ flowchart LR
 
 The skill makes the review more systematic and its output easier to inspect. It does not guarantee correct findings or complete vulnerability coverage. Schema and coverage validators check the report contract; source evidence and independent review support the correctness of individual claims.
 
-MCP is the tool-call bridge, not another audit engine. It exposes `list_files`, `read_source`, `read_skill`, `delegate`, `sandbox_exec`, `write_report`, `read_report`, and `validate_reports` instead of unrestricted shell access. The server is a temporary worker process communicating through stdin/stdout on the VM, with no public listening port. Another protocol could replace MCP, but would still need to provide these controls.
+MCP is the tool-call bridge, not another audit engine. It exposes `list_files`, `read_source`, `read_skill`, `delegate`, `delegate_batch`, `sandbox_exec`, `write_report`, `read_report`, and `validate_reports` instead of unrestricted shell access. The server is a temporary worker process communicating through stdin/stdout on the VM, with no public listening port. Another protocol could replace MCP, but would still need to provide these controls.
 
 ## 2. Prepare the VM once
 
@@ -204,7 +204,7 @@ The service contains the coordinator, delegated agents, MCP processes, and targe
 
 | Resource | Limit |
 | --- | --- |
-| Memory | 1 GiB for the entire job |
+| Memory | 4 GiB for the entire job by default; configurable with `--memory-mib` |
 | Swap | Zero |
 | Tasks | 256 for the entire job |
 | CPU | 100% quota, equivalent to one CPU |
@@ -258,7 +258,7 @@ The coordinator reads workspace content using `list_files` and `read_source`. Fi
 
 ## 9. The worker delegates fresh agents
 
-The coordinator calls `delegate` with a purpose and task. The worker creates a unique agent identity and assignment record, then starts a fresh Codex process inside the same job cgroup.
+The coordinator calls `delegate_batch` for independent assignments or `delegate` for one task. The worker creates a unique agent identity and assignment record per task, then starts fresh Codex processes inside the same job cgroup.
 
 | Agent purpose | Work |
 | --- | --- |
@@ -270,7 +270,9 @@ The coordinator calls `delegate` with a purpose and task. The worker creates a u
 
 Delegated agents receive their focused task and the restricted worker tools. They cannot write shared reports or delegate further. Native Codex collaboration is disabled; delegation is implemented by auditctl's worker.
 
-Each delegated session is bounded to 600 seconds or the remaining run time, whichever is shorter. The worker permits up to 64 delegated assignments. Delegation calls are handled synchronously by the MCP server, so this is not a continuously running fleet of parallel agents.
+Each delegated session is bounded to 600 seconds or the remaining run time, whichever is shorter. The worker permits up to 64 delegated assignments in total. `delegate_batch` runs up to three independent agents concurrently by default and returns their results together in input order. Process-held file locks enforce the shared slot limit across delegated processes. The MCP call waits for the batch, while each agent has its own MCP bridge for source reads and checks. The coordinator remains separate from these delegated slots.
+
+Use `--max-concurrent-agents N` (1–8, default 3) and `--memory-mib N` (512–65536, default 4096) on `auditctl run` to change the limits. Setting concurrency to 1 makes delegation sequential. Independent recon, hunting, or review tasks can share a batch; verification stages that depend on earlier records remain ordered. All concurrent work shares the job's memory, CPU, and task limits; concurrency does not increase those limits. Settings are stored with the run and do not alter already-running jobs.
 
 For verifier assignments, the coordinator supplies one fingerprint and the proposed finding JSON. The worker computes its hash and requires a structured reply tied to that hash and fingerprint. It records the verifier's actual source reads. Changing a final record requires approval of the changed hash; a prior approval does not silently cover edited claims.
 
@@ -432,8 +434,8 @@ sequenceDiagram
     Worker-->>Coordinator: Audit methodology through MCP response
     Coordinator->>Worker: list_files / read_source
     Worker-->>Coordinator: Paged source and metadata
-    Coordinator->>Worker: delegate purpose + task + proposed record
-    Worker->>Agent: Start fresh process and record assignment
+    Coordinator->>Worker: delegate_batch independent tasks, or delegate one task
+    Worker->>Agent: Start fresh processes within configured slots; record assignments
     Agent->>Model: Focused reasoning requests
     Agent->>Worker: Read source / request bounded check
     Worker->>Sandbox: Execute check with isolated scratch

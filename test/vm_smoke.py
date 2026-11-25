@@ -17,11 +17,11 @@ def run_vm_smoke(worker, lock):
     units = []
     original_worker = worker.CODE
 
-    def fixture(script):
+    def fixture(script, **resources):
         run_id = 'run-' + uuid.uuid4().hex
         data = b'trusted transport fixture\n'
         files = [{'path': 'fixture.txt', 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}]
-        request = {'run_id': run_id, 'runtime_lock': lock, 'timeout_seconds': 60,
+        request = {'run_id': run_id, 'runtime_lock': lock, 'timeout_seconds': 60, **resources,
                    'snapshot': {'manifest': {'files': files, 'total_bytes': len(data), 'snapshot_sha256': worker.record_hash(files)},
                                 'files': [{'path': 'fixture.txt', 'data': base64.b64encode(data).decode()}]}}
         worker.CODE = original_worker
@@ -35,6 +35,40 @@ def run_vm_smoke(worker, lock):
         return path
 
     try:
+        # Exercise real delegation processes with a fixed fake model response.
+        delegate_runner = '''import pathlib,sys,time,json
+ns={'__name__':'trusted_fixture'}
+exec(''' + repr(original_worker) + ''',ns)
+def fake_codex(command, **kwargs):
+ reply=pathlib.Path(command[command.index('--output-last-message')+1])
+ start=time.monotonic();time.sleep(0.5)
+ reply.write_text(json.dumps({'start':start,'end':time.monotonic()}))
+ return {'exit_code':0,'output':'','blocker':None}
+if sys.argv[1]=='--delegate': ns['bounded_process']=fake_codex
+ns['main']()
+'''
+        parallel_script = '''import pathlib,sys,json
+ns={'__name__':'trusted_fixture'}
+exec(''' + repr(original_worker) + ''',ns)
+p=pathlib.Path(sys.argv[2]); ns['ensure_job_limits'](p)
+runner=p/'control'/'fixed-delegate.py'; runner.write_text(''' + repr(delegate_runner) + ''')
+ns['update'](p,worker=str(runner))
+results=ns['delegate_batch'](p,{'tasks':[{'purpose':'recon','task':'fixed integration fixture'}]*3})['results']
+intervals=[json.loads(r['response']) for r in results]
+assert max(r['start'] for r in intervals)<min(r['end'] for r in intervals), intervals
+(p/'parallel-result.json').write_text(json.dumps({'agents':len(results),'kernel':ns['cgroup_values']()}))
+ns['update'](p,status='completed')
+'''
+        parallel = fixture(parallel_script)
+        worker.rpc({'action': 'start', 'run_id': parallel.name})
+        deadline = time.monotonic() + 15
+        while not worker.state(parallel).get('cleanup', {}).get('completed_at') and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert worker.state(parallel).get('cleanup', {}).get('completed_at'), worker.state(parallel)
+        parallel_result = json.loads((parallel / 'parallel-result.json').read_text())
+        assert parallel_result['agents'] == 3
+        worker.check_cgroup_values(parallel_result['kernel'])
+
         completed = fixture('''import json,os,pathlib,sys
 p=pathlib.Path(sys.argv[2])
 value=json.loads((p/'job.json').read_text()); value['status']='completed'
@@ -59,13 +93,13 @@ root=pathlib.Path('/sys/fs/cgroup')/group.lstrip('/')
 (p/'kernel.json').write_text(json.dumps({name:(root/name).read_text().strip() for name in ('memory.max','memory.swap.max','pids.max','cpu.max')}))
 time.sleep(90)
 '''
-        running = fixture(sleeper)
+        running = fixture(sleeper, memory_mib=2048, max_concurrent_agents=2)
         worker.rpc({'action': 'start', 'run_id': running.name})
         deadline = time.monotonic() + 10
         while not (running / 'kernel.json').exists() and time.monotonic() < deadline:
             time.sleep(0.1)
         kernel = json.loads((running / 'kernel.json').read_text())
-        worker.check_cgroup_values(kernel)
+        worker.check_cgroup_values(kernel, 2 * 1024 ** 3)
         assert worker.rpc({'action': 'cancel', 'run_id': running.name})['status'] == 'cancelled'
         assert worker.rpc({'action': 'fetch', 'run_id': running.name})['files']
         assert not (running / 'source').exists() and not (running / 'control').exists()
@@ -88,7 +122,8 @@ time.sleep(90)
         assert status['status'] == 'incomplete', status
         assert 'Worker service exited' in status['reason']
         assert not (failed / 'source').exists() and not (failed / 'control').exists()
-        return {'aggregate_limits': kernel, 'running_cancel': 'passed', 'queued_cancel': 'passed',
+        return {'aggregate_limits': parallel_result['kernel'], 'custom_memory_bytes': int(kernel['memory.max']),
+                'parallel_agents': parallel_result['agents'], 'running_cancel': 'passed', 'queued_cancel': 'passed',
                 'failed_service_recovery': 'passed', 'fetch_incomplete': 'passed', 'terminal_cleanup': 'passed',
                 'normal_exit_cleanup': 'passed', 'model_requests': 0}
     finally:

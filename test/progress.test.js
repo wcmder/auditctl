@@ -1,6 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatProgress } from '../src/pipeline.js';
+import { formatProgress, resourceOptions } from '../src/pipeline.js';
+
+test('run resources default to 4 GiB and three agents with validated overrides', () => {
+  assert.deepEqual(resourceOptions(), { memory_mib: 4096, max_concurrent_agents: 3 });
+  assert.deepEqual(resourceOptions({ memoryMib: '2048', maxConcurrentAgents: '2' }), { memory_mib: 2048, max_concurrent_agents: 2 });
+  for (const value of ['0', '-1', '3.5', 'x', '65537']) assert.throws(() => resourceOptions({ memoryMib: value }));
+  for (const value of ['0', '9', '1.5', 'x']) assert.throws(() => resourceOptions({ maxConcurrentAgents: value }));
+});
 
 test('progress shows measured activity without implying completion', () => {
   const text = formatProgress({ status: 'running', started_at: 100, progress: {

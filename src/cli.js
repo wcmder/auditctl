@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { provisionScript, prepareWorkerScript } from './provision.js';
 import { promptPassword } from './password.js';
-import { snapshotWorkspace, runAudit, remoteRequest, fetchRun, validRunId } from './pipeline.js';
+import { snapshotWorkspace, runAudit, remoteRequest, fetchRun, validRunId, resourceOptions } from './pipeline.js';
 
 const help = `auditctl — remote security audit setup
 
@@ -32,6 +32,7 @@ const help = `auditctl — remote security audit setup
 
 Options: --hosts-file PATH (default: ./hosts.json), --model MODEL, --timeout SECONDS,
          --max-workspace-mib N (default: 64, maximum: 128),
+         --memory-mib N (default: 4096), --max-concurrent-agents N (default: 3),
          --profile quick|standard|deep, --output PATH, --details, --json, --help
 SSH-key hosts support unencrypted private keys in this release.
 Password hosts prompt securely when setting credentials.
@@ -44,12 +45,15 @@ export async function main(args = process.argv.slice(2)) {
     host: { type: 'string' }, 'hosts-file': { type: 'string' },
     'key-file': { type: 'string' }, 'public-key-file': { type: 'string' }, 'dry-run': { type: 'boolean' }, help: { type: 'boolean' },
     profile: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' },
+    'memory-mib': { type: 'string' }, 'max-concurrent-agents': { type: 'string' },
     output: { type: 'string' }, detach: { type: 'boolean' }, json: { type: 'boolean' }, details: { type: 'boolean' }, 'max-workspace-mib': { type: 'string' }
   } });
   if (values.help || positionals.length === 0) { console.log(help); return; }
   if (['preview', 'run', 'start', 'status', 'logs', 'fetch', 'cancel'].includes(positionals[0])) {
     const [action, target, ...extra] = positionals;
     if (!target || extra.length) throw new Error('Supply exactly one workspace path or run ID');
+    const resources = { memoryMib: values['memory-mib'], maxConcurrentAgents: values['max-concurrent-agents'] };
+    if (action === 'run') resourceOptions(resources);
     if (values['dry-run'] && !['preview', 'run'].includes(action)) throw new Error('--dry-run is supported for preview/run, not ' + action);
     if (action === 'preview' || values['dry-run']) {
       const snapshot = await snapshotWorkspace(target, { includeData: false, hostsFile: values['hosts-file'], maxWorkspaceMib: values['max-workspace-mib'] });
@@ -61,6 +65,7 @@ export async function main(args = process.argv.slice(2)) {
         }
         console.log('Git ignore rules and built-in credential exclusions applied. Symlinks and submodules are rejected.');
         if (values['dry-run']) console.log('Dry run: no VM connection or model request.');
+        if (values['dry-run'] && action === 'run') console.log(JSON.stringify(resourceOptions(resources)));
       }
       return;
     }
@@ -68,7 +73,7 @@ export async function main(args = process.argv.slice(2)) {
     const host = await loadHost(values.host, values['hosts-file']);
     if (action === 'run') {
       await runAudit(host, target, { profile: values.profile, model: values.model, timeout: values.timeout,
-        detach: values.detach, output: values.output, hostsFile: values['hosts-file'], hostAlias: values.host, maxWorkspaceMib: values['max-workspace-mib'] });
+        detach: values.detach, output: values.output, hostsFile: values['hosts-file'], hostAlias: values.host, maxWorkspaceMib: values['max-workspace-mib'], ...resources });
     } else {
       if (!validRunId(target)) throw new Error('Invalid run ID');
       if (action === 'fetch') console.log(JSON.stringify(await fetchRun(host, target, values.output), null, 2));

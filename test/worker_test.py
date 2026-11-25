@@ -16,6 +16,45 @@ spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
+    def test_resource_settings_and_legacy_memory(self):
+        self.assertEqual(worker.resource_settings({}), {'memory_mib': 4096, 'max_concurrent_agents': 3})
+        for args in ({'memory_mib': 0}, {'memory_mib': True}, {'memory_mib': 65537}, {'max_concurrent_agents': 0}, {'max_concurrent_agents': 9}):
+            with self.assertRaises(ValueError):
+                worker.resource_settings(args)
+        path, _ = self.upload()
+        self.assertEqual(worker.job_memory(path), 4 * 1024 ** 3)
+        worker.update(path, memory_mib=2048, max_concurrent_agents=2)
+        self.assertEqual(worker.job_memory(path), 2 * 1024 ** 3)
+        legacy = worker.state(path)
+        del legacy['memory_mib']
+        worker.atomic_json(path / 'job.json', legacy)
+        self.assertEqual(worker.job_memory(path), 1024 ** 3)
+
+    def test_parallel_delegation_and_process_slot_limit(self):
+        path, _ = self.upload()
+        runner = self.root / 'fake-delegate.py'
+        runner.write_text('''import importlib.util,json,pathlib,sys,time
+spec=importlib.util.spec_from_file_location('trusted_worker', ''' + repr(str(Path(spec.origin).resolve())) + ''')
+w=importlib.util.module_from_spec(spec);spec.loader.exec_module(w)
+p,r=pathlib.Path(sys.argv[2]),pathlib.Path(sys.argv[3])
+with w.agent_slot(p):
+ start=time.monotonic();time.sleep(0.4)
+ w.atomic_json(r.parent/(r.name+'.result'),{'start':start,'end':time.monotonic()})
+''')
+        worker.update(path, worker=str(runner))
+        tasks = [{'purpose': 'recon', 'task': 'fixed test fixture'}] * 3
+        results = worker.delegate_batch(path, {'tasks': tasks})['results']
+        self.assertLess(max(r['start'] for r in results), min(r['end'] for r in results))
+        with self.assertRaises(ValueError):
+            worker.delegate_batch(path, {'tasks': tasks + tasks})
+        worker.update(path, max_concurrent_agents=1)
+        requests = [path / 'control' / ('slot-test-' + str(i)) for i in range(3)]
+        children = [subprocess.Popen([sys.executable, str(runner), '--delegate', str(path), str(r)]) for r in requests]
+        for child in children:
+            self.assertEqual(child.wait(timeout=10), 0)
+        intervals = sorted((json.loads((r.parent / (r.name + '.result')).read_text()) for r in requests), key=lambda r: r['start'])
+        self.assertTrue(all(a['end'] <= b['start'] for a, b in zip(intervals, intervals[1:])))
+
     def test_terminal_cleanup_preserves_results_and_active_worker_references(self):
         path, _ = self.upload()
         agent = self.add_agent(path, 'recon', 1)
@@ -309,7 +348,7 @@ finally:
         self.assertEqual(worker.state(path)['status'], 'uploaded')
         with patch.object(worker, 'doctor'), patch.object(worker, 'resource_probe'), patch.object(worker, 'bounded_process', return_value=good) as command:
             self.assertEqual(worker.rpc({'action': 'start', 'run_id': path.name})['status'], 'queued')
-            self.assertIn('--property=MemoryMax=1073741824', command.call_args.args[0])
+            self.assertIn('--property=MemoryMax=4294967296', command.call_args.args[0])
             result = worker.rpc({'action': 'cancel', 'run_id': path.name})
             self.assertEqual(result['status'], 'cancelled')
             self.assertTrue(worker.read_regular(path / 'reports', 'REPORT.md'))

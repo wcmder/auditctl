@@ -9,6 +9,13 @@ import { deflateSync } from 'node:zlib';
 
 const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
 export const validRunId = id => /^run-[0-9a-f]{32}$/.test(id);
+export function resourceOptions(options = {}) {
+  const memoryMib = Number(options.memoryMib ?? 4096);
+  const maxConcurrentAgents = Number(options.maxConcurrentAgents ?? 3);
+  if (!Number.isInteger(memoryMib) || memoryMib < 512 || memoryMib > 65536) throw new Error('--memory-mib must be an integer between 512 and 65536');
+  if (!Number.isInteger(maxConcurrentAgents) || maxConcurrentAgents < 1 || maxConcurrentAgents > 8) throw new Error('--max-concurrent-agents must be an integer between 1 and 8');
+  return { memory_mib: memoryMib, max_concurrent_agents: maxConcurrentAgents };
+}
 const DOWNLOAD_NAMES = new Set(['run-metadata.json', 'architecture.md', 'coverage-ledger.json', 'findings.json', 'REPORT.md', 'FINDINGS-DETAIL.md', 'NEEDS-VALIDATION.md', 'job.json', 'manifest.json', 'runtime-lock.json', 'audit-evidence.json', 'validation.json', 'events.jsonl', 'checks.jsonl']);
 
 export async function snapshotWorkspace(workspace, { includeData = true, hostsFile = 'hosts.json', output, maxWorkspaceMib = 64 } = {}) {
@@ -98,6 +105,7 @@ export function formatProgress(job, now = Date.now()) {
 }
 
 export async function runAudit(host, workspace, options = {}) {
+  const resources = resourceOptions(options);
   const profile = options.profile ?? 'standard';
   if (!['quick', 'standard', 'deep'].includes(profile)) throw new Error('Profile must be quick, standard or deep');
   const timeout = Number(options.timeout ?? 1800);
@@ -105,8 +113,8 @@ export async function runAudit(host, workspace, options = {}) {
   const snapshot = await snapshotWorkspace(workspace, { hostsFile: options.hostsFile, output: options.output, maxWorkspaceMib: options.maxWorkspaceMib });
   if (!snapshot.manifest.files.length) throw new Error('Workspace contains no eligible files');
   const runId = 'run-' + randomUUID().replaceAll('-', '');
-  console.log(`Run ${runId}: ${snapshot.manifest.files.length} files, ${snapshot.manifest.total_bytes} bytes; profile ${profile}`);
-  await remoteRequest(host, { action: 'upload', run_id: runId, snapshot, profile, timeout_seconds: timeout, model: options.model });
+  console.log(`Run ${runId}: ${snapshot.manifest.files.length} files, ${snapshot.manifest.total_bytes} bytes; profile ${profile}; memory ${resources.memory_mib} MiB; up to ${resources.max_concurrent_agents} concurrent agents; timeout ${timeout}s (${timeout / 60} min)`);
+  await remoteRequest(host, { action: 'upload', run_id: runId, snapshot, profile, timeout_seconds: timeout, model: options.model, ...resources });
   await remoteRequest(host, { action: 'start', run_id: runId });
   console.log(`Started on VM. Reconnect with: auditctl status ${runId} --host ${options.hostAlias}`);
   if (options.detach) return { run_id: runId, status: 'queued' };

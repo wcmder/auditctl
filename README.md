@@ -170,6 +170,15 @@ auditctl run /path/to/project --host audit-vm --profile quick --timeout 1800
 
 `--timeout` is the maximum coordinator execution time in seconds, between 60 and 14400; the default is 1800 (30 minutes). It is not a dollar or token budget. `--model MODEL` selects a Codex model; otherwise Codex chooses its default. Audits make model requests using the VM's authenticated account, and source contents read by the agent are sent to its model provider.
 
+Each new run defaults to **4096 MiB (4 GiB) total job memory** and **up to three concurrent delegated agents**, in addition to the coordinator. Override these per run:
+
+```bash
+auditctl run /path/to/project --host audit-vm --profile standard \
+  --memory-mib 4096 --max-concurrent-agents 3
+```
+
+`--memory-mib` accepts integers from 512 to 65536; `--max-concurrent-agents` accepts 1 to 8. Memory covers the entire job, not each agent. The coordinator uses `delegate_batch` to run independent assignments concurrently and `delegate` for individual tasks. Worker-held process locks enforce the concurrency ceiling; dependent review stages still wait for their inputs. Set concurrency to 1 for sequential delegation. More concurrency can overlap model requests but shares the job's CPU and memory limits. Settings are recorded in `job.json` and apply to new runs; existing jobs retain their settings.
+
 The CLI creates one in-memory snapshot, hashes every file, uploads it over SSH into a fresh run directory, and verifies it on the VM. Local edits after snapshot creation do not change that upload. The trusted worker is uploaded automatically. Worker code updates take effect on new runs. If `runtime-lock.json` changes, rerun bootstrap (and provisioning when the Node version changes) to install the newly pinned tools.
 
 The command prints the run ID, polls status, then downloads results to `./audit-results/<run-id>/`. A completed job has passed the skill's findings and coverage validators, source integrity checks, and worker consistency checks. Finding files and line numbers must exist in the snapshot; fingerprints must link to coverage units; covered paths must have actual read receipts; and verification must come from real independent agent assignments. Final records are bound to verifier-approved record hashes. `audit-evidence.json` contains the trusted assignment receipts, while `runtime-lock.json` records the pinned tools. These checks do not prove every security claim correct; review the report and evidence.
@@ -243,7 +252,7 @@ A provider-blocked or otherwise incomplete audit is not restartable with `start`
 
 Codex's native shell, user configuration, hooks, plugins, apps, and native subagent execution are disabled for audit runs. The worker checks the runtime's tool inventory before making a model request. The coordinator uses a trusted MCP bridge for source reads, skill reads, report writes, and delegation. Each delegated agent is a fresh Codex process with read/check capabilities; only the coordinator can write shared reports or delegate further. Verifier assignments receive the exact proposed record, its hash, and a structured reply contract. Source and skill readers return continuation line/column offsets and `truncated` explicitly; long lines can be read completely without losing their tails.
 
-Every job runs as a persistent systemd user service with aggregate limits covering the coordinator, delegated agents, MCP processes, and target checks: **1 GiB memory, zero swap, 256 tasks, and 100% CPU quota (one CPU)**. Kernel cgroup values are checked before target execution. The service also has a maximum runtime and kills its entire control group on stop. A machine without these controls fails preflight.
+Every job runs as a persistent systemd user service with aggregate limits covering the coordinator, delegated agents, MCP processes, and target checks: **4 GiB memory by default (configurable with `--memory-mib`), zero swap, 256 tasks, and 100% CPU quota (one CPU)**. Kernel cgroup values are checked against the job's configured memory limit before target execution. The service also has a maximum runtime and kills its entire control group on stop. A machine without these controls fails preflight.
 
 Target code runs only through `sandbox_exec`, in a fresh Bubblewrap namespace: external networking is disabled, source and toolchain are read-only, credentials and the host home are absent, and environment variables come from an explicit allowlist. Each check gets a disposable 64 MiB scratch filesystem, a 30-second wall limit, 20 CPU seconds, 768 MiB address space per process, at most 64 processes for the user, 64 file descriptors, and 8 MiB per file. Only bounded stdout evidence is retained; scratch files are discarded. Checks that cannot fit these controls must remain `needs_validation`.
 
