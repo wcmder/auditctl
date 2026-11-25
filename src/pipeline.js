@@ -4,10 +4,12 @@ import { fileURLToPath } from 'node:url';
 import { resolve, relative } from 'node:path';
 import { run } from './process.js';
 import { withSSH } from './ssh.js';
+import { runtimeLock } from './runtime-lock.js';
+import { deflateSync } from 'node:zlib';
 
 const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
 export const validRunId = id => /^run-[0-9a-f]{32}$/.test(id);
-const DOWNLOAD_NAMES = new Set(['run-metadata.json', 'architecture.md', 'coverage-ledger.json', 'findings.json', 'REPORT.md', 'FINDINGS-DETAIL.md', 'NEEDS-VALIDATION.md', 'job.json', 'manifest.json', 'validation.json', 'events.jsonl', 'checks.jsonl']);
+const DOWNLOAD_NAMES = new Set(['run-metadata.json', 'architecture.md', 'coverage-ledger.json', 'findings.json', 'REPORT.md', 'FINDINGS-DETAIL.md', 'NEEDS-VALIDATION.md', 'job.json', 'manifest.json', 'runtime-lock.json', 'audit-evidence.json', 'validation.json', 'events.jsonl', 'checks.jsonl']);
 
 export async function snapshotWorkspace(workspace, { includeData = true, hostsFile = 'hosts.json', output, maxWorkspaceMib = 64 } = {}) {
   const limit = Number(maxWorkspaceMib);
@@ -27,9 +29,9 @@ export async function snapshotWorkspace(workspace, { includeData = true, hostsFi
 export async function remoteRequest(host, request) {
   if (request.run_id && !validRunId(request.run_id)) throw new Error('Invalid run ID');
   const code = await readFile(new URL('../worker/audit_worker.py', import.meta.url), 'utf8');
-  const encoded = Buffer.from(code).toString('base64');
-  const launcher = `import base64\nCODE=base64.b64decode('${encoded}').decode('utf8')\nexec(compile(CODE,'<auditctl-worker>','exec'))`;
-  const output = await withSSH(host, execute => execute.request(`python3 -c ${quote(launcher)}`, JSON.stringify(request)));
+  const encoded = deflateSync(Buffer.from(code)).toString('base64');
+  const launcher = `import base64,zlib\nCODE=zlib.decompress(base64.b64decode('${encoded}')).decode('utf8')\nexec(compile(CODE,'<auditctl-worker>','exec'))`;
+  const output = await withSSH(host, execute => execute.request(`python3 -c ${quote(launcher)}`, JSON.stringify({ ...request, runtime_lock: runtimeLock })));
   let response;
   try { response = JSON.parse(output); }
   catch { throw new Error('VM returned an invalid worker response'); }
@@ -49,7 +51,7 @@ export async function saveResults(result, destination) {
     if (typeof file.data !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(file.data)) throw new Error('Invalid result encoding');
     const data = Buffer.from(file.data, 'base64');
     total += data.length;
-    if (data.length > 8 * 1024 * 1024 || total > 40 * 1024 * 1024) throw new Error('Result size limit exceeded');
+    if (data.length > 8 * 1024 * 1024 || total > 56 * 1024 * 1024) throw new Error('Result size limit exceeded');
     if (createHash('sha256').update(data).digest('hex') !== file.sha256) throw new Error('Result checksum mismatch');
     return { name: file.name, data };
   });
@@ -79,6 +81,22 @@ export async function fetchRun(host, runId, output) {
   return { path, job: result.job };
 }
 
+export function formatProgress(job, now = Date.now()) {
+  const elapsed = Math.max(0, Math.floor(now / 1000 - (job.started_at ?? job.created_at)));
+  const parts = [`Audit ${job.status} (${Math.floor(elapsed / 60)}m ${elapsed % 60}s elapsed)`];
+  const p = job.progress;
+  if (p) {
+    const a = p.agents;
+    parts.push(`agents: ${a.running} running${p.running_purposes?.length ? ' (' + p.running_purposes.join(', ') + ')' : ''}, ${a.completed} completed, ${a.failed} failed`);
+    parts.push(`${p.source_files_read} source files read`, `${p.reports_written}/7 reports written`);
+    if (p.last_activity) {
+      const age = Math.max(0, Math.floor(now / 1000 - p.last_activity.at));
+      parts.push(`last tool: ${p.last_activity.tool} ${age}s ago`);
+    }
+  }
+  return parts.join('; ');
+}
+
 export async function runAudit(host, workspace, options = {}) {
   const profile = options.profile ?? 'standard';
   if (!['quick', 'standard', 'deep'].includes(profile)) throw new Error('Profile must be quick, standard or deep');
@@ -93,10 +111,16 @@ export async function runAudit(host, workspace, options = {}) {
   console.log(`Started on VM. Reconnect with: auditctl status ${runId} --host ${options.hostAlias}`);
   if (options.detach) return { run_id: runId, status: 'queued' };
   let last;
+  let lastUpdate = 0;
   const deadline = Date.now() + (timeout + 180) * 1000;
   while (Date.now() < deadline) {
     const job = await remoteRequest(host, { action: 'status', run_id: runId });
-    if (job.status !== last) { console.log(`Audit ${job.status}${job.reason ? ': ' + job.reason : ''}`); last = job.status; }
+    const terminal = ['completed', 'incomplete', 'cancelled'].includes(job.status);
+    if (job.status !== last || Date.now() - lastUpdate >= 30000) {
+      console.log(terminal ? `Audit ${job.status}${job.reason ? ': ' + job.reason : ''}` : formatProgress(job));
+      last = job.status;
+      lastUpdate = Date.now();
+    }
     if (['completed', 'incomplete', 'cancelled'].includes(job.status)) {
       const result = await fetchRun(host, runId, options.output);
       console.log(`Results saved to ${result.path}`);

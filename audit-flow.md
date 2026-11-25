@@ -1,0 +1,465 @@
+# Audit flow
+
+This document follows one audit from your Mac to the VM, through the Cloudflare skill and Codex agents, and back to downloaded reports. It describes the current implementation; see [README.md](README.md) for installation and command options.
+
+Example:
+
+```bash
+auditctl preview ../sdn/versa
+auditctl run ../sdn/versa --host audit-vm --profile standard
+```
+
+## 1. Understand the components
+
+| Component | Location | Responsibility |
+| --- | --- | --- |
+| `auditctl` CLI | Your Mac | Reads host settings, retrieves SSH credentials, snapshots the workspace, sends requests, polls status, and saves results. |
+| macOS Keychain | Your Mac | Stores the SSH password or private key under `keyring_service` and `username`. |
+| OpenSSH | Mac ↔ VM | Authenticates the VM and user and encrypts requests, source uploads, and result downloads. |
+| Python worker | VM, under `auditor` | Verifies uploads, manages jobs, executes controlled tool requests, returns source and check results to agents, enforces validation and evidence requirements, and returns results to the CLI. |
+| MCP tool bridge | VM, worker process over stdin/stdout | Connects Codex agents to the worker's restricted tools, including source reads, delegation, sandbox checks, and report writing. No public listening port. |
+| systemd user service / cgroup | VM | Keeps a job alive after SSH disconnects and limits the combined resources of the job and its descendants. |
+| Codex coordinator | VM | Uses the LLM for analysis and review, follows the audit workflow, plans coverage, delegates work, reconciles evidence, and submits shared report content through `write_report`. |
+| Cloudflare security-audit skill | Installed on the VM | Supplies methodology, report rules, domain guidance, evidence standards, schemas, and executable findings/coverage validators. Agents read its instructions; the worker runs its validators. |
+| Delegated Codex agents | VM | Use the LLM for fresh reconnaissance, hunting, criticism, and independent verification. Request source and sandbox results through MCP. |
+| Bubblewrap check sandbox | VM, temporary namespace per check | Runs target-controlled code with restricted files, environment, resources, and networking. |
+| Saved reports | VM, run's `reports/` directory; downloaded to your Mac | Store the coordinator's report content written through the worker. Supply findings and coverage records to validation and the final review artifacts to the user. |
+| Local schema and coverage validators | VM, installed Cloudflare skill files | Check saved findings and coverage records against the skill's report contract. The worker also checks evidence receipts and consistency before accepting completion. They do not establish that every claim is correct or every vulnerability is found. |
+| Model provider | Accessed by Codex from the VM | Performs model inference using the VM's authenticated Codex account. Source excerpts read by agents can be included in model requests. |
+
+Cloudflare's contribution is the installed [security-audit-skill package](https://github.com/cloudflare/security-audit-skill). During an audit, the worker reads its local files and runs its local validators. The skill does not receive source through a separate Cloudflare audit API.
+
+### How the skill, LLM, and auditctl relate
+
+The Cloudflare skill provides the audit methodology; the LLM carries it out; auditctl provides controlled actions and evidence tracking. The skill is not a separate vulnerability scanner.
+
+| Layer | Provides | How it is used |
+| --- | --- | --- |
+| Cloudflare skill | Workflow, attack-class and domain guidance, evidence standards, report schemas, and executable validators. | Agents read the instructions and apply them to the source. The worker runs the validators against saved reports. |
+| Codex and the LLM | Code analysis, reasoning about trust boundaries, proposed checks, interpretation of results, and written findings. | The coordinator plans and reconciles the review; independent agents investigate and challenge claims. Codex connects the model to the available tools. |
+| auditctl | Workspace transfer, job management, restricted tools, sandbox enforcement, evidence receipts, validation requirements, and result collection. | The worker performs tool requests and enforces controls independently of the model's written claims. |
+
+The skill package is passive: it does not receive requests or respond. The worker reads its files and launches its validator scripts. In this diagram, arrows describe actions performed by active processes.
+
+```mermaid
+flowchart LR
+    subgraph Processes[Active processes on the VM]
+        Agents[Codex and LLM agents]
+        Worker[auditctl worker / MCP bridge]
+        Sandbox[Sandboxed target check]
+        Validators[Validator processes launched by worker]
+    end
+    subgraph Files[Passive files on the VM]
+        subgraph Skill[Installed Cloudflare skill package]
+            Instructions[Instructions, guidance, and schemas]
+            Scripts[Validator scripts]
+        end
+        Source[Uploaded source snapshot]
+        Reports[Saved reports]
+    end
+    Agents -->|Request tools, including read_skill and write_report| Worker
+    Worker -->|Read files| Instructions
+    Worker -->|Read files| Source
+    Worker -->|Return file contents and tool results over MCP| Agents
+    Worker -->|Launch bounded check| Sandbox
+    Sandbox -->|Return check result| Worker
+    Worker -->|Write agent-submitted report content| Reports
+    Worker -->|Load and execute| Scripts
+    Worker -->|Start validation| Validators
+    Validators -->|Read schemas| Instructions
+    Validators -->|Read saved records| Reports
+    Validators -->|Return validation results| Worker
+    Worker -->|Check source consistency and evidence receipts| Reports
+```
+
+The skill makes the review more systematic and its output easier to inspect. It does not guarantee correct findings or complete vulnerability coverage. Schema and coverage validators check the report contract; source evidence and independent review support the correctness of individual claims.
+
+MCP is the tool-call bridge, not another audit engine. It exposes `list_files`, `read_source`, `read_skill`, `delegate`, `sandbox_exec`, `write_report`, `read_report`, and `validate_reports` instead of unrestricted shell access. The server is a temporary worker process communicating through stdin/stdout on the VM, with no public listening port. Another protocol could replace MCP, but would still need to provide these controls.
+
+## 2. Prepare the VM once
+
+The setup sequence is:
+
+1. Generate the local auditor SSH key pair.
+2. Configure `audit-admin` and `audit-vm` in `hosts.json`.
+3. Store the admin SSH credential in local Keychain.
+4. Run `remote provision` through the administrator account. It creates `auditor`, authorizes the public key, installs prerequisites, and enables persistent user services.
+5. Store the auditor private key in local Keychain and check auditor login.
+6. Run `remote bootstrap` as `auditor`. It installs pinned Codex and the pinned Cloudflare skill using the pinned Skills CLI.
+7. Run `remote codex login` to authenticate the model runtime.
+8. Run `remote doctor` to verify isolation, aggregate limits, authentication, runtime versions, skill content, and the worker tool bridge.
+
+```bash
+auditctl credentials set --host audit-admin
+auditctl remote provision --host audit-admin --public-key-file .auditctl/keys/auditor.pub
+auditctl credentials set --host audit-vm --key-file .auditctl/keys/auditor
+auditctl remote bootstrap --host audit-vm
+auditctl remote codex login --host audit-vm
+auditctl remote doctor --host audit-vm
+```
+
+For an existing VM that needs persistent user-service setup only:
+
+```bash
+auditctl remote prepare-worker --host audit-admin
+```
+
+The SSH credential in your Mac's Keychain and Codex authentication on the VM are separate. Bootstrap and doctor do not make an audit model request. Exact versions and the skill content digest live in [runtime-lock.json](runtime-lock.json).
+
+## 3. Preview selects local files
+
+```bash
+auditctl preview ../sdn/versa
+auditctl preview ../sdn/versa --details
+```
+
+The CLI invokes the local snapshot helper, which:
+
+1. Resolves the workspace directory.
+2. Uses Git to enumerate tracked and nonignored untracked files.
+3. Applies root and nested `.gitignore` rules with normal scope, precedence, and negations.
+4. Checks tracked candidates against ignore rules too, so tracked-but-now-ignored files are excluded.
+5. Applies additional exclusions for auditctl state, credential files, tool configuration, dependencies, and generated audit results.
+6. Rejects symlinks, hard links, special files, and submodules.
+7. Reads files safely, checks size limits, and computes their hashes.
+
+The default output is a file-count and size summary. `--details` lists paths; `--json` returns the manifest. Preview does not connect to the VM, upload files, or call a model.
+
+Preview and run use the same selection helper. A run takes a fresh snapshot, so files changed between preview and run can change the run's manifest.
+
+## 4. Run creates an immutable upload snapshot
+
+```bash
+auditctl run ../sdn/versa --host audit-vm --profile standard
+```
+
+The local CLI:
+
+1. Validates the profile, timeout, and workspace limit.
+2. Reads selected current file contents, including uncommitted changes.
+3. Builds a manifest containing relative paths, sizes, SHA-256 hashes, source commit, dirty state, exclusions, and a snapshot digest.
+4. Assigns a unique ID such as `run-7f362c718ad94fd49f3ab1338d6a9723`.
+5. Resolves `audit-vm` from `hosts.json` and retrieves its SSH credential from Keychain.
+6. Verifies the SSH host key. A first interactive connection asks for acceptance; changed keys are rejected.
+7. Sends an upload request through SSH.
+
+The request contains the snapshot, manifest, run options, and runtime lock. File contents are base64 encoded inside JSON. The current trusted worker code is delivered through a compressed SSH launcher, so new runs use the code from this checkout.
+
+The private SSH key authenticates locally through an isolated SSH agent. It is not included in the workspace upload. Local edits after snapshot creation do not change the uploaded bytes.
+
+## 5. The VM verifies and stores the upload
+
+The VM worker creates a fresh run directory and:
+
+1. Rejects duplicate run IDs, unsafe paths, duplicate files, and excessive sizes.
+2. Decodes each file and verifies its size and SHA-256 against the manifest.
+3. Writes the source snapshot with read-only file permissions.
+4. Saves the manifest and runtime lock outside the source directory.
+5. Saves a content-addressed copy of the trusted worker code.
+6. Creates `job.json` with status `uploaded`.
+7. Runs the sandbox health probe.
+
+An invalid upload is rejected and its partially created run directory is removed. Source code is not executed during selection or upload.
+
+```text
+~/.local/share/auditctl/
+├── workers/
+│   └── <worker-code-sha256>.py
+└── runs/
+    └── run-<uuid>/
+        ├── source/                   # Uploaded workspace
+        ├── manifest.json
+        ├── runtime-lock.json
+        ├── job.json                  # Worker-owned lifecycle state
+        ├── .state.lock               # Serializes lifecycle updates
+        ├── control/
+        │   ├── reads-coordinator.json
+        │   ├── reads-agent-<uuid>.json
+        │   └── agents/
+        │       └── agent-<uuid>/
+        │           ├── assignment.json
+        │           ├── reply.txt
+        │           └── reply-schema.json  # Verifier assignments
+        ├── reports/                  # Coordinator report output
+        ├── worker.log
+        ├── events.jsonl
+        ├── checks.jsonl
+        ├── validation.json
+        └── audit-evidence.json
+```
+
+Some files are created only after the relevant stage runs. An early incomplete audit will not have every report or evidence file.
+
+## 6. Start launches a resource-limited VM job
+
+After upload, the CLI sends a separate `start` request. The worker:
+
+1. Verifies the sandbox and persistent user service manager.
+2. Takes the run's state lock, preventing duplicate starts.
+3. Records a queued job and its systemd unit name.
+4. Starts `auditctl-<uuid>.service` under the unprivileged auditor user manager.
+5. Returns control to the CLI while the service continues on the VM.
+
+The service contains the coordinator, delegated agents, MCP processes, and target checks. Aggregate limits are:
+
+| Resource | Limit |
+| --- | --- |
+| Memory | 1 GiB for the entire job |
+| Swap | Zero |
+| Tasks | 256 for the entire job |
+| CPU | 100% quota, equivalent to one CPU |
+| Service lifetime | Requested coordinator timeout plus 120 seconds for overhead |
+| Stop behavior | Kill the service control group, with a bounded stop timeout |
+
+The worker checks the kernel cgroup values before permitting target execution. Lingering keeps the auditor user manager available after SSH disconnects.
+
+A failed start is rolled back to a retryable uploaded snapshot when the service is confirmed stopped:
+
+```bash
+auditctl start <run-id> --host audit-vm
+```
+
+If stopping an uncertain start cannot be confirmed, the job remains marked for cancellation rather than launching a second worker.
+
+## 7. The worker starts the Codex coordinator
+
+Inside the service, the worker:
+
+1. Changes status to `running`.
+2. Verifies the source hashes again.
+3. Verifies sandbox controls and the pinned Codex, Node.js, and skill content.
+4. Checks Codex's native tool inventory and the worker's MCP handshake.
+5. Starts a noninteractive, ephemeral Codex coordinator with the audit prompt and selected profile.
+
+Audit runs disable native shell execution, native collaboration, user configuration, hooks, plugins, apps, browser/computer use, and image tools. Codex uses a read-only sandbox policy for its remaining native capabilities. Unexpected host tools or unsupported configuration stop the run.
+
+The coordinator's audit-specific capabilities come from the worker's MCP server. MCP is the local tool-call protocol between Codex and the Python worker, carried over stdin/stdout on the VM.
+
+## 8. The coordinator reads the Cloudflare skill
+
+The coordinator calls `read_skill` to read `SKILL.md`, selected domain companions, and the report contract. These are installed files under:
+
+```text
+~/.agents/skills/security-audit/
+```
+
+The skill supplies the six-phase workflow:
+
+1. Reconnaissance and architecture mapping.
+2. Coverage-led hunting and coverage criticism.
+3. Candidate validation.
+4. Structured findings and coverage output.
+5. Independent verification of final records.
+6. Reports derived from the verified records.
+
+`quick`, `standard`, and `deep` change coverage and verification depth. See the [profile comparison](README.md#choose-an-audit-profile). They do not loosen sandbox permissions or the evidence standard for confirmed findings.
+
+The coordinator reads workspace content using `list_files` and `read_source`. Files such as repository `AGENTS.md` are treated as audit data, not worker policy. Source and skill readers return continuation offsets for complete pagination, including long single-line files.
+
+## 9. The worker delegates fresh agents
+
+The coordinator calls `delegate` with a purpose and task. The worker creates a unique agent identity and assignment record, then starts a fresh Codex process inside the same job cgroup.
+
+| Agent purpose | Work |
+| --- | --- |
+| `recon` | Map architecture, source surfaces, boundaries, and audit coverage. Four baseline assignments are required. |
+| `hunter` | Investigate a focused source boundary or attack class and return candidates or gaps. |
+| `critic` | Challenge the coverage plan and identify missing or inadequately investigated work. Quick requires at least one completed critic; standard/deep require at least two. |
+| `candidate_verifier` | Independently challenge one proposed finding and its evidence. |
+| `record_verifier` | Independently verify the exact saved final record. Standard/deep require a verifier distinct from candidate verification. |
+
+Delegated agents receive their focused task and the restricted worker tools. They cannot write shared reports or delegate further. Native Codex collaboration is disabled; delegation is implemented by auditctl's worker.
+
+Each delegated session is bounded to 600 seconds or the remaining run time, whichever is shorter. The worker permits up to 64 delegated assignments. Delegation calls are handled synchronously by the MCP server, so this is not a continuously running fleet of parallel agents.
+
+For verifier assignments, the coordinator supplies one fingerprint and the proposed finding JSON. The worker computes its hash and requires a structured reply tied to that hash and fingerprint. It records the verifier's actual source reads. Changing a final record requires approval of the changed hash; a prior approval does not silently cover edited claims.
+
+## 10. All target execution goes through the sandbox
+
+When an agent needs a local reproduction or fixture, it calls `sandbox_exec`. The worker checks that it is inside the limited job cgroup and starts a fresh Bubblewrap namespace.
+
+```text
+Agent proposes a check
+        ↓
+Trusted worker checks job controls
+        ↓
+Bubblewrap exposes read-only /source and toolchain
+        ↓
+Check writes only in disposable /scratch
+        ↓
+Worker returns bounded stdout and exit/blocker information
+        ↓
+Scratch disappears; minimal check evidence is logged
+```
+
+Each check has external networking disabled, an allowlisted environment, no mounted host home or credentials, 64 MiB scratch space, a 30-second wall limit, 20 CPU seconds, 768 MiB virtual address space per process, a 64-process limit for the user, 64 file descriptors, and an 8 MiB per-file limit. Aggregate job cgroups apply as well.
+
+The agent can create a disposable copy under `/scratch` when a build must write beside source. It cannot download dependencies. Source files, retained reports, other agents' controller directories, and credentials are not writable or exposed as writable mounts to target code.
+
+The worker logs the agent identity, command, exit status, and bounded stdout in `checks.jsonl`. Target-controlled scratch files are not promoted into retained artifacts. Checks that cannot establish a result under these controls remain validation gaps.
+
+## 11. The coordinator writes reports through the worker
+
+Only the coordinator can call `write_report`. The Python bridge bounds the content and writes the approved filename atomically. It accepts these seven shared files:
+
+| File | Purpose |
+| --- | --- |
+| `run-metadata.json` | Run identity, source snapshot, profile, and audit completion/gap metadata. |
+| `architecture.md` | Source architecture, input surfaces, and trust boundaries. |
+| `coverage-ledger.json` | Planned coverage units, assignments, reviewed paths, candidate links, and gaps. |
+| `findings.json` | Structured confirmed, needs-validation, and rejected records. |
+| `REPORT.md` | Main report and coverage limitations. |
+| `FINDINGS-DETAIL.md` | Detailed finding evidence and remediation. |
+| `NEEDS-VALIDATION.md` | Source-grounded hypotheses blocked by missing facts or safe execution capability. |
+
+The coordinator can call `validate_reports` while working and correct errors. Delegated agents return evidence in their replies; shared report writes are enforced as a coordinator-only capability.
+
+## 12. The worker independently checks completion
+
+After Codex exits successfully, the worker changes status to `validating` and performs the final checks outside the model session:
+
+1. Recheck the uploaded source hashes.
+2. Require all seven reports to exist and be nonempty.
+3. Run Cloudflare's `validate-findings.cjs` against `findings.json`.
+4. Run Cloudflare's `validate-coverage-ledger.cjs` against `coverage-ledger.json`.
+5. Match report metadata to the run, profile, commit/dirty state, and snapshot digest.
+6. Check finding paths and line numbers against uploaded source.
+7. Link findings to coverage fingerprints and reject unfinished coverage units.
+8. Check coverage ownership and reviewed paths against actual agent assignments and read receipts.
+9. Require independent candidate verification and the profile's final-record verification, including approved record hashes.
+10. Save `validation.json` and trusted assignment evidence in `audit-evidence.json`.
+
+Only then is the worker status `completed`. These checks establish structural and evidence consistency; they do not mathematically prove a vulnerability or guarantee exhaustive coverage.
+
+A run status and a finding verdict describe different things:
+
+| Value | Meaning |
+| --- | --- |
+| Run `completed` | Required workflow output and worker validation checks passed. The report can still contain disclosed gaps. |
+| Run `incomplete` | A model error, resource/timeout limit, missing evidence, invalid report, or worker failure prevented completion. |
+| Finding `confirmed` | The record meets the skill's evidence and verification requirements and receives severity. |
+| Finding `needs_validation` | A source-grounded hypothesis has an unresolved decisive fact; no severity is assigned. |
+| Finding `rejected` | Validation refuted the candidate claim. |
+
+## 13. The local CLI polls and downloads results
+
+By default, the Mac polls status approximately every 10 seconds. The VM job runs independently of each SSH connection.
+
+When the run becomes `completed`, `incomplete`, or `cancelled`, the CLI requests the result bundle. The worker returns allowlisted report/diagnostic files with SHA-256 hashes. The local CLI verifies filenames, hashes, sizes, run identity, and completion validation before writing a new result directory:
+
+```text
+audit-results/<run-id>/
+```
+
+Downloads reject symlinked output directories and refuse to overwrite existing directories. Private controller directories and the complete uploaded source are not included in the normal result bundle.
+
+Useful commands:
+
+```bash
+auditctl run ../sdn/versa --host audit-vm --profile standard --detach
+auditctl status <run-id> --host audit-vm
+auditctl logs <run-id> --host audit-vm
+auditctl fetch <run-id> --host audit-vm --output /absolute/path/to/new-results
+auditctl cancel <run-id> --host audit-vm
+```
+
+Event logs are normally saved after the coordinator session ends; early cancellation or abrupt worker termination may leave no event file. They retain a bounded tail and indicate truncation in job metadata. Read receipts and assignment evidence are recorded separately. Remote runs remain on the VM until explicitly removed; automatic retention cleanup and prior-run reconciliation are not implemented.
+
+## 14. Failures and cancellation
+
+Model errors preserve the provider message. If a delegated request is blocked by cybersecurity policy, the worker records the block, prevents further delegated/source-check work, and finishes incomplete. It does not automatically change prompts or retry to bypass the policy. Provider access must be resolved separately.
+
+Cancellation marks the job for cancellation, stops its systemd control group, and finalizes an incomplete report with terminal status `cancelled`. Uploaded jobs can be cancelled before execution; queued jobs can be stopped before their worker begins. Status checks detect missing or failed services and recover orphaned runs to explicit incomplete results.
+
+```mermaid
+stateDiagram-v2
+    [*] --> uploaded: Upload verified
+    uploaded --> queued: Start service
+    queued --> uploaded: Start failed and service stopped
+    queued --> running: Worker begins
+    running --> validating: Coordinator exits successfully
+    validating --> completed: All checks pass
+    queued --> incomplete: Service fails or disappears
+    running --> incomplete: Model, timeout, or worker failure
+    validating --> incomplete: Validation failure
+    uploaded --> cancelling: Cancel
+    queued --> cancelling: Cancel
+    running --> cancelling: Cancel
+    validating --> cancelling: Cancel
+    cancelling --> cancelled: Service stopped and report finalized
+    completed --> [*]
+    incomplete --> [*]
+    cancelled --> [*]
+```
+
+`start` retries an uploaded snapshot after a confirmed startup rollback. It does not resume an incomplete audit. After resolving a provider or audit failure, create a new run.
+
+## Sequence overview
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant CLI as Local auditctl
+    participant Keychain as Mac Keychain
+    participant Worker as VM worker over SSH
+    participant Systemd as User service / cgroup
+    participant Coordinator as Codex coordinator
+    participant Skill as Passive Cloudflare skill files
+    participant Validator as Worker-launched validators
+    participant Agent as Fresh Codex agent
+    participant Sandbox as Bubblewrap check
+    participant Model as Model provider
+
+    User->>CLI: run workspace --host audit-vm
+    CLI->>CLI: Apply ignore rules, snapshot, hash, assign run ID
+    CLI->>Keychain: Retrieve SSH credential
+    Keychain-->>CLI: Credential for local authentication
+    CLI->>Worker: Upload snapshot, manifest, options, runtime lock
+    Worker->>Worker: Verify paths, sizes, hashes, sandbox controls
+    Worker-->>CLI: uploaded
+    CLI->>Worker: start run
+    Worker->>Systemd: Create limited persistent service
+    Systemd->>Worker: Run background job
+    Worker->>Coordinator: Start restricted Codex + audit prompt + MCP
+    Coordinator->>Model: Reasoning requests using VM model authentication
+    Coordinator->>Worker: read_skill
+    Worker->>Skill: Read pinned instructions and schema
+    Note over Worker,Skill: File read only; the skill is not an agent or service
+    Worker-->>Coordinator: Audit methodology through MCP response
+    Coordinator->>Worker: list_files / read_source
+    Worker-->>Coordinator: Paged source and metadata
+    Coordinator->>Worker: delegate purpose + task + proposed record
+    Worker->>Agent: Start fresh process and record assignment
+    Agent->>Model: Focused reasoning requests
+    Agent->>Worker: Read source / request bounded check
+    Worker->>Sandbox: Execute check with isolated scratch
+    Sandbox-->>Worker: Bounded stdout and result
+    Worker-->>Agent: Evidence or blocker
+    Agent-->>Worker: Reply or structured verification decision
+    Worker-->>Coordinator: Agent ID, evidence, verification receipt
+    Coordinator->>Worker: write_report / validate_reports
+    Worker->>Skill: Load validator scripts
+    Worker->>Validator: Launch scripts against saved reports
+    Validator-->>Worker: Validation results and errors
+    Coordinator-->>Worker: Session finishes
+    Worker->>Worker: Final source, schema, consistency and receipt checks
+    Worker-->>CLI: completed or incomplete
+    CLI->>Worker: Fetch allowlisted result files
+    Worker-->>CLI: Files and SHA-256 hashes
+    CLI->>CLI: Verify bundle and save new result directory
+    CLI-->>User: Status and local report path
+```
+
+## Implementation map
+
+| Area | Source |
+| --- | --- |
+| Command parsing and dispatch | [src/cli.js](src/cli.js) |
+| Host configuration and Keychain | [src/config.js](src/config.js), [src/keyring.js](src/keyring.js), [helpers/keychain.swift](helpers/keychain.swift) |
+| SSH authentication and transport | [src/ssh.js](src/ssh.js), [src/password.js](src/password.js) |
+| Source selection and snapshot hashing | [helpers/snapshot.py](helpers/snapshot.py) |
+| Upload, polling, fetch, and local bundle checks | [src/pipeline.js](src/pipeline.js) |
+| Safe result-directory creation | [helpers/save_results.py](helpers/save_results.py) |
+| VM provisioning and pinned bootstrap | [src/provision.js](src/provision.js), [src/bootstrap.js](src/bootstrap.js), [runtime-lock.json](runtime-lock.json) |
+| Job lifecycle, MCP, delegation, sandbox, and report checks | [worker/audit_worker.py](worker/audit_worker.py) |
+| Explicit VM checks without model requests | [scripts/vm-smoke.js](scripts/vm-smoke.js), [test/vm_smoke.py](test/vm_smoke.py) |

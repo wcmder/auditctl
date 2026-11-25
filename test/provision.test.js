@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { normalizePublicKey, provisionScript } from '../src/provision.js';
+import { normalizePublicKey, provisionScript, prepareWorkerScript } from '../src/provision.js';
 import { bootstrapScript, codexLoginScript } from '../src/bootstrap.js';
 
 const type = Buffer.from('ssh-ed25519');
@@ -13,7 +13,7 @@ test('normalizes public key and strips comments and shell input', () => {
   for (const invalid of ['ssh-ed25519 bad', 'ssh-rsa AAAA', 'command="bad" ' + publicKey, '']) assert.throws(() => normalizePublicKey(invalid));
 });
 test('provision and bootstrap scripts parse as POSIX shell', () => {
-  for (const script of [provisionScript(publicKey), bootstrapScript, codexLoginScript]) {
+  for (const script of [provisionScript(publicKey), prepareWorkerScript, bootstrapScript, codexLoginScript]) {
     const result = spawnSync('sh', ['-n'], { input: script, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
   }

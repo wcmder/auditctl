@@ -1,0 +1,80 @@
+"""Explicit VM integration test. Uses fixed fixtures, never a model or target code."""
+import base64
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import time
+import uuid
+
+
+def run_vm_smoke(worker, lock):
+    base = Path.home() / '.local/share/auditctl'
+    base.mkdir(parents=True, exist_ok=True)
+    temporary = Path(tempfile.mkdtemp(prefix='integration-', dir=base))
+    worker.ROOT = temporary
+    units = []
+    original_worker = worker.CODE
+
+    def fixture(script):
+        run_id = 'run-' + uuid.uuid4().hex
+        data = b'trusted transport fixture\n'
+        files = [{'path': 'fixture.txt', 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}]
+        request = {'run_id': run_id, 'runtime_lock': lock, 'timeout_seconds': 60,
+                   'snapshot': {'manifest': {'files': files, 'total_bytes': len(data), 'snapshot_sha256': worker.record_hash(files)},
+                                'files': [{'path': 'fixture.txt', 'data': base64.b64encode(data).decode()}]}}
+        worker.CODE = original_worker
+        worker.upload(request)
+        path = worker.run_path(run_id)
+        runner = path / 'control' / 'trusted-fixture.py'
+        runner.write_text(script)
+        worker.update(path, worker=str(runner))
+        units.append(worker.unit_name(path))
+        return path
+
+    try:
+        sleeper = '''import fcntl,json,os,pathlib,sys,time
+p=pathlib.Path(sys.argv[2])
+with open(p/'.state.lock','a') as guard:
+ fcntl.flock(guard,fcntl.LOCK_EX)
+ value=json.loads((p/'job.json').read_text())
+ value.update(status='running',pid=os.getpid())
+ (p/'fixture-state.tmp').write_text(json.dumps(value));os.replace(p/'fixture-state.tmp',p/'job.json')
+group=next(x.split(':',2)[2] for x in pathlib.Path('/proc/self/cgroup').read_text().splitlines() if x.startswith('0::'))
+root=pathlib.Path('/sys/fs/cgroup')/group.lstrip('/')
+(p/'kernel.json').write_text(json.dumps({name:(root/name).read_text().strip() for name in ('memory.max','memory.swap.max','pids.max','cpu.max')}))
+time.sleep(90)
+'''
+        running = fixture(sleeper)
+        worker.rpc({'action': 'start', 'run_id': running.name})
+        deadline = time.monotonic() + 10
+        while not (running / 'kernel.json').exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        kernel = json.loads((running / 'kernel.json').read_text())
+        worker.check_cgroup_values(kernel)
+        assert worker.rpc({'action': 'cancel', 'run_id': running.name})['status'] == 'cancelled'
+        assert worker.rpc({'action': 'fetch', 'run_id': running.name})['files']
+        assert worker.service_state(worker.unit_name(running)).get('ActiveState') not in ('active', 'activating')
+
+        queued = fixture('import time\ntime.sleep(90)\n')
+        assert worker.rpc({'action': 'start', 'run_id': queued.name})['status'] == 'queued'
+        assert worker.rpc({'action': 'cancel', 'run_id': queued.name})['status'] == 'cancelled'
+
+        failed = fixture("raise RuntimeError('trusted startup failure fixture')\n")
+        worker.rpc({'action': 'start', 'run_id': failed.name})
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            status = worker.rpc({'action': 'status', 'run_id': failed.name})
+            if status['status'] == 'incomplete':
+                break
+            time.sleep(0.1)
+        assert status['status'] == 'incomplete', status
+        assert 'Worker service exited' in status['reason']
+        return {'aggregate_limits': kernel, 'running_cancel': 'passed', 'queued_cancel': 'passed',
+                'failed_service_recovery': 'passed', 'fetch_incomplete': 'passed', 'model_requests': 0}
+    finally:
+        for unit in units:
+            worker.bounded_process(['/usr/bin/systemctl', '--user', 'stop', unit], env=worker.systemd_env(), seconds=20)
+            worker.bounded_process(['/usr/bin/systemctl', '--user', 'reset-failed', unit], env=worker.systemd_env(), seconds=10)
+        shutil.rmtree(temporary)

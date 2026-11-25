@@ -1,3 +1,16 @@
+import { runtimeLock } from './runtime-lock.js';
+export const prepareWorkerScript = `set -eu
+if [ "$(id -u)" != 0 ]; then set -- sudo -n sh -s; else set -- sh -s; fi
+"$@" <<'AUDITCTL_WORKER_SERVICE'
+set -eu
+test "$(uname -s)" = Linux
+test "$(id -u auditor)" != 0
+loginctl enable-linger auditor
+systemctl start "user@$(id -u auditor).service"
+test "$(loginctl show-user auditor --property=Linger --value)" = yes
+echo 'Auditor user service manager is persistent across SSH disconnects.'
+AUDITCTL_WORKER_SERVICE
+`;
 // This script runs only through the explicit admin provisioning command.
 export function normalizePublicKey(text) {
   const parts = text.trim().split(/\s+/);
@@ -34,10 +47,10 @@ apt-get install -y --no-install-recommends ca-certificates curl xz-utils git pyt
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 cd "$work"
-curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt -o SHASUMS256.txt
+curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' https://nodejs.org/dist/v${runtimeLock.node}/SHASUMS256.txt -o SHASUMS256.txt
 archive=$(awk -v suffix="-linux-$arch.tar.xz" '$2 ~ /^node-v24[.][0-9]+[.][0-9]+-linux-(x64|arm64)[.]tar[.]xz$/ && substr($2,length($2)-length(suffix)+1)==suffix {print $2}' SHASUMS256.txt)
 test -n "$archive" && test "$(printf '%s\\n' "$archive" | wc -l)" -eq 1
-curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' "https://nodejs.org/dist/latest-v24.x/$archive" -o "$archive"
+curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' "https://nodejs.org/dist/v${runtimeLock.node}/$archive" -o "$archive"
 awk -v file="$archive" '$2==file {print}' SHASUMS256.txt | sha256sum --check --strict -
 install -d -m 755 /opt/auditctl
 version_dir="/opt/auditctl/\${archive%.tar.xz}"
@@ -91,13 +104,16 @@ if id -nG auditor | tr ' ' '\\n' | grep -Eq '^(sudo|wheel|docker|lxd)$'; then
   echo 'Existing auditor belongs to a privileged group; remove that membership before audits' >&2
   exit 1
 fi
+# Keep the unprivileged user manager available after SSH disconnects.
+loginctl enable-linger auditor
+systemctl start "user@$(id -u auditor).service"
 runuser -u auditor -- env PATH=/opt/auditctl/node/bin:/usr/bin:/bin node --version
 if ! runuser -u auditor -- env -i PATH=/usr/bin:/bin timeout 10 bwrap --unshare-all --die-with-parent --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 --proc /proc --dev /dev -- /usr/bin/true; then
   echo 'Sandbox namespace check failed; check kernel/AppArmor policy. No policy was relaxed.' >&2
   exit 1
 fi
 echo 'Provisioned auditor, SSH public key, Node.js/npm, Git and sandbox tools.'
-echo 'Namespace smoke check passed; full audit sandbox policy is not implemented yet.'
+echo 'Namespace smoke check passed. Run auditctl remote doctor with the auditor host to verify worker controls.'
 AUDITCTL_PROVISION_ROOT
 `;
 }

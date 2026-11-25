@@ -2,6 +2,10 @@
 
 Run source security audits on a remote Linux VM: select a local workspace, upload a hashed snapshot, run Codex through a restricted worker, and download validated reports. JSON host mappings and macOS Keychain hold connection settings and credentials. The Node.js CLI uses standard-library Python workers and a small Swift Keychain helper.
 
+The audit methodology, report schema, and findings/coverage validators come from **[Cloudflare's security-audit-skill](https://github.com/cloudflare/security-audit-skill)**, a required remote dependency. auditctl supplies workspace transfer, isolated execution, job management, and result retrieval; Codex follows the skill to perform the audit.
+
+See [audit-flow.md](audit-flow.md) for the step-by-step CLI, VM, job, Cloudflare skill, agent, sandbox, and report flow, including sequence and lifecycle diagrams.
+
 ## Install the command
 
 From the project directory, run once:
@@ -11,13 +15,28 @@ npm link --ignore-scripts --no-audit --no-fund
 auditctl --help
 ```
 
-This links `auditctl` into your npm command directory. That directory must be on your `PATH`. Node.js runs automatically when you invoke `auditctl`; no build step or npm runtime dependencies are needed. Python 3 and Git must also be available locally. The link points to this checkout, so source changes take effect immediately. Run `npm unlink --global auditctl` to remove it.
+This links `auditctl` into your npm command directory. That directory must be on your `PATH`. The local CLI runs directly using Node.js built-in modules, without a build step or third-party npm libraries. Python 3 and Git must also be available locally. The remote audit dependencies are listed below and installed during provisioning/bootstrap. The link points to this checkout, so source changes take effect immediately. Run `npm unlink --global auditctl` to remove it.
 
 ## Requirements
 
 Local: Node.js 22+, Python 3, Git, macOS with Swift command-line tools, OpenSSH, and an unlocked Keychain. Password authentication and unencrypted SSH private keys are supported. Linux and Windows keyring backends and keyboard-interactive/MFA login are not implemented.
 
 Remote: Ubuntu/Debian on x86_64 or ARM64, SSH access through an existing administrator, and outbound access for package and skill downloads. Provisioning requires root or sudo privileges. For a password-based admin login, auditctl also supplies the Keychain login password to sudo through stdin; the sudo password must match the login password. SSH-key admin logins require passwordless sudo. Provisioning installs Node.js/npm, Git, and sandbox tools and creates the non-root auditor account.
+
+## Audit dependencies
+
+| Dependency | Purpose | Setup |
+| --- | --- | --- |
+| [Cloudflare security-audit-skill](https://github.com/cloudflare/security-audit-skill) | Required audit instructions, domain companions, `report-schema.json`, `validate-findings.cjs`, and `validate-coverage-ledger.cjs`. Defines the `quick`, `standard`, and `deep` workflows. | Bootstrap installs the pinned Git revision on the VM at `~/.agents/skills/security-audit`. Its SHA-256 content digest is checked before audits. |
+| [OpenAI Codex CLI](https://developers.openai.com/codex/cli/) and model access | Executes the skill's reasoning, tool calls, and independent agent assignments. | Bootstrap installs the pinned CLI version; `auditctl remote codex login --host audit-vm` authenticates it separately. Provider policy/access requirements still apply. |
+| [Skills CLI](https://github.com/vercel-labs/skills) | Installs the Cloudflare skill for Codex. Required during bootstrap. | Bootstrap invokes the exact version recorded in `runtime-lock.json`. |
+| Node.js/npm, Python 3, and Git | Run the CLI, VM worker, source selection, and report validators; fetch/install pinned tools. | Install Node.js, Python 3, and Git locally. Provisioning installs the VM prerequisites and pinned Node.js distribution. |
+| Bubblewrap, util-linux, and systemd with cgroup v2 | Enforce target-check isolation and aggregate job resource limits. | Provisioning installs/configures the VM tools; `remote doctor` verifies their controls. |
+| OpenSSH and macOS Keychain/Swift | Encrypt VM transport and retrieve locally stored SSH credentials. | Local prerequisites; save credentials with `auditctl credentials set`. |
+
+Cloudflare's skill is an instruction and validation package, rather than a standalone scanner executable. It depends on the Codex agent and model to investigate source code. The worker reads the installed skill through its restricted bridge and runs its validators before accepting a completed audit.
+
+Exact tool versions, the Cloudflare repository URL and Git commit, and the installed skill content hash are recorded in [runtime-lock.json](runtime-lock.json). Upgrading that file is a deliberate dependency change; bootstrap and doctor keep the VM aligned with it. The skill's own license and accompanying files are included in its upstream repository.
 
 ## Start
 
@@ -107,7 +126,7 @@ auditctl remote bootstrap --host audit-vm --dry-run
 auditctl remote bootstrap --host audit-vm
 ```
 
-Bootstrap installs Codex under `~/.local` if it is missing, installs the Cloudflare security-audit skill, and checks Codex login status. It does not run an audit. Model authentication is separate from the SSH credentials.
+Bootstrap installs the pinned Codex version under `~/.local` when needed, installs the pinned Cloudflare security-audit skill, verifies its content hash, and checks Codex login status. It does not run an audit. Model authentication is separate from the SSH credentials.
 
 ### 7. Authenticate Codex
 
@@ -151,9 +170,9 @@ auditctl run /path/to/project --host audit-vm --profile quick --timeout 1800
 
 `--timeout` is the maximum coordinator execution time in seconds, between 60 and 14400; the default is 1800 (30 minutes). It is not a dollar or token budget. `--model MODEL` selects a Codex model; otherwise Codex chooses its default. Audits make model requests using the VM's authenticated account, and source contents read by the agent are sent to its model provider.
 
-The CLI creates one in-memory snapshot, hashes every file, uploads it over SSH into a fresh run directory, and verifies it on the VM. Local edits after snapshot creation do not change that upload. The trusted worker is uploaded automatically; you do not need to rerun provisioning or bootstrap after updating this checkout.
+The CLI creates one in-memory snapshot, hashes every file, uploads it over SSH into a fresh run directory, and verifies it on the VM. Local edits after snapshot creation do not change that upload. The trusted worker is uploaded automatically. Worker code updates take effect on new runs. If `runtime-lock.json` changes, rerun bootstrap (and provisioning when the Node version changes) to install the newly pinned tools.
 
-The command prints the run ID, polls status, then downloads results to `./audit-results/<run-id>/`. A completed job has passed the skill's findings and coverage validators and source integrity checks. Schema validity does not independently prove a finding is correct; review the report and evidence.
+The command prints the run ID, polls status, then downloads results to `./audit-results/<run-id>/`. A completed job has passed the skill's findings and coverage validators, source integrity checks, and worker consistency checks. Finding files and line numbers must exist in the snapshot; fingerprints must link to coverage units; covered paths must have actual read receipts; and verification must come from real independent agent assignments. Final records are bound to verifier-approved record hashes. `audit-evidence.json` contains the trusted assignment receipts, while `runtime-lock.json` records the pinned tools. These checks do not prove every security claim correct; review the report and evidence.
 
 ### Choose an audit profile
 
@@ -161,7 +180,7 @@ The command prints the run ID, polls status, then downloads results to `./audit-
 
 | Profile | Coverage and search | Independent verification | Use when |
 | --- | --- | --- | --- |
-| `quick` | Broader coverage units, exactly one hunter wave, then one final coverage review. No follow-up hunting wave. New work identified by that review is recorded as deferred. | One fresh verifier per candidate handles candidate validation and final record verification. | You want an initial pass, feedback on a small workspace, or a shorter audit with explicitly partial coverage. |
+| `quick` | Broader coverage units, exactly one hunter wave, then one final coverage review. No follow-up hunting wave. New work identified by that review is recorded as deferred. | One fresh verifier can handle both when the final record retains its approved hash. A changed record needs fresh final verification. | You want an initial pass, feedback on a small workspace, or a shorter audit with explicitly partial coverage. |
 | `standard` | The default workflow: plan coverage, investigate candidates, and use coverage critics and follow-up hunting waves to address gaps. A distinct final coverage review checks remaining gaps. | Candidate validation and final record verification use separate fresh agents. | You want a normal audit with more opportunity to investigate gaps than a quick pass. |
 | `deep` | Split coverage more finely by subsystem and lifecycle mode. Repeat critic and hunting waves toward a clean coverage review. The skill also calls for an independent second pass on compatible prior covered units when prior evidence is available. | Separate fresh agents validate candidates and verify final records, with the additional coverage review described above. | The workspace is large or high stakes and you can allow more model work and execution time. |
 
@@ -192,6 +211,8 @@ To return immediately after starting the job:
 auditctl run /path/to/project --host audit-vm --profile quick --detach
 ```
 
+While waiting, `run` prints progress approximately every 30 seconds: elapsed time, running/completed/failed agent counts, active assignment purposes, distinct source files read, reports written, and the latest tool activity when available. These are activity counters, not a completion percentage; written reports may still be drafts and files read may be only partially reviewed. A quiet period can mean the model is reasoning or waiting on a request, rather than a stalled job. `status` includes the same progress data in JSON. Existing jobs expose counts from their saved evidence, but tool activity timestamps require a job started with the updated worker.
+
 The VM worker runs independently of SSH. If polling is interrupted or the connection drops, reconnect using its printed run ID:
 
 ```bash
@@ -200,7 +221,7 @@ auditctl logs <run-id> --host audit-vm
 auditctl fetch <run-id> --host audit-vm
 ```
 
-Logs are available after the Codex session finishes; use status while it is running. `fetch --output /absolute/path/to/new-results` selects another destination. Downloads verify hashes, reject symlinked directories and unexpected filenames, and refuse to overwrite an existing directory.
+Logs are available after the Codex session finishes; use status while it is running. Controller event logs retain a bounded tail rather than stopping a long audit merely because source-read events filled the log buffer. Job status records `events_truncated` when older events were dropped. Target-check stdout still has a hard output limit. `fetch --output /absolute/path/to/new-results` selects another destination. Downloads verify hashes, reject symlinked directories and unexpected filenames, and refuse to overwrite an existing directory.
 
 To cancel a running job:
 
@@ -208,11 +229,21 @@ To cancel a running job:
 auditctl cancel <run-id> --host audit-vm
 ```
 
-A newly queued job may need to reach running state before it can be cancelled. An uploaded job that has not started can also be cancelled. Failed checks, model timeouts, invalid reports, and cancellations produce an explicit incomplete report. The foreground `run` command exits with status 2 for an incomplete or cancelled result. No missing report is treated as a clean audit.
+Queued, running, and uploaded jobs can be cancelled. Cancellation stops the whole systemd service cgroup and its descendants before finalizing the incomplete report. Missing or failed worker services are recovered to an explicit incomplete state when status is checked. Failed checks, model timeouts, invalid reports, and cancellations produce an explicit incomplete report. The foreground `run` command exits with status 2 for an incomplete or cancelled result. No missing report is treated as a clean audit.
+
+If service startup fails, the snapshot remains uploaded and can be retried without uploading it again:
+
+```bash
+auditctl start <run-id> --host audit-vm
+```
+
+A provider-blocked or otherwise incomplete audit is not restartable with `start`; resolve the cause and create a new run. Concurrent start requests are serialized so only one worker launches.
 
 ### Worker isolation
 
-Codex's native shell, user configuration, hooks, plugins, apps, and native subagent execution are disabled for audit runs. The worker checks the runtime's tool inventory before making a model request. The coordinator uses a trusted MCP bridge for source reads, skill reads, report writes, and delegation. Each delegated agent is a fresh Codex process with read/check capabilities; only the coordinator can write shared reports or delegate further.
+Codex's native shell, user configuration, hooks, plugins, apps, and native subagent execution are disabled for audit runs. The worker checks the runtime's tool inventory before making a model request. The coordinator uses a trusted MCP bridge for source reads, skill reads, report writes, and delegation. Each delegated agent is a fresh Codex process with read/check capabilities; only the coordinator can write shared reports or delegate further. Verifier assignments receive the exact proposed record, its hash, and a structured reply contract. Source and skill readers return continuation line/column offsets and `truncated` explicitly; long lines can be read completely without losing their tails.
+
+Every job runs as a persistent systemd user service with aggregate limits covering the coordinator, delegated agents, MCP processes, and target checks: **1 GiB memory, zero swap, 256 tasks, and 100% CPU quota (one CPU)**. Kernel cgroup values are checked before target execution. The service also has a maximum runtime and kills its entire control group on stop. A machine without these controls fails preflight.
 
 Target code runs only through `sandbox_exec`, in a fresh Bubblewrap namespace: external networking is disabled, source and toolchain are read-only, credentials and the host home are absent, and environment variables come from an explicit allowlist. Each check gets a disposable 64 MiB scratch filesystem, a 30-second wall limit, 20 CPU seconds, 768 MiB address space per process, at most 64 processes for the user, 64 file descriptors, and 8 MiB per file. Only bounded stdout evidence is retained; scratch files are discarded. Checks that cannot fit these controls must remain `needs_validation`.
 
@@ -236,13 +267,15 @@ auditctl credentials delete --host audit-vm
 
 ## Provisioning behavior
 
-The provisioner preserves existing authorized keys, enforces SSH file permissions, and installs Git, Python, Bubblewrap, uidmap, util-linux, and download prerequisites using apt. Node.js 24, including npm/npx, comes from the official HTTPS distribution with SHA-256 verification. It is installed under `/opt/auditctl`; bootstrap adds it to PATH without replacing the system Node installation. Node's channel is currently floating, so reruns can upgrade it.
+The provisioner preserves existing authorized keys, enforces SSH file permissions, and installs Git, Python, Bubblewrap, uidmap, util-linux, and download prerequisites using apt. The exact Node.js version in `runtime-lock.json`, including npm/npx, comes from the official HTTPS distribution with SHA-256 verification. It is installed under `/opt/auditctl`; bootstrap adds it to PATH without replacing the system Node installation. Provisioning enables lingering for `auditor`, so its user service manager and audit jobs survive SSH disconnects. On an existing VM, run `auditctl remote prepare-worker --host audit-admin` once to configure only that service persistence.
 
 Provisioning performs a bounded unprivileged Bubblewrap namespace smoke check. It fails if namespace policy blocks it; it does not disable AppArmor, enable privileged groups, or grant auditor sudo. The run worker enforces the sandbox policy and repeats its health checks before executing target checks. Existing sudoers rules must be reviewed separately. No SSH daemon configuration is changed.
 
 ## Bootstrap behavior
 
-Bootstrap checks Linux, non-root execution, and prerequisites; creates private per-user directories under `~/.local/share/auditctl`; installs missing Codex through npm with the user-owned prefix `~/.local`; installs the skill globally for Codex; and checks login status. Existing Codex installations are reused. It uses upstream latest releases when installing, so rerunning can refresh the skill; revision locking remains future work. Bootstrap does not use sudo, upload a workspace, run an audit, or make a model request.
+Bootstrap checks Linux, non-root execution, and prerequisites; creates private per-user directories under `~/.local/share/auditctl`; installs the exact pinned Codex version through npm with the user-owned prefix `~/.local`; checks out the pinned skill Git commit; installs it using the pinned Skills CLI; verifies installed skill content; and checks login status. A matching Codex installation is reused. Runtime drift is rejected by doctor and before audit execution. Bootstrap does not use sudo, upload a workspace, run an audit, or make a model request.
+
+`runtime-lock.json` currently pins Node.js `24.22.3`, Codex `0.172.0`, Skills CLI `1.9.0`, and skill commit `c1c8a8c1471069fb0e188eeaff69b8e8db6564a8` plus its SHA-256 content digest. Update this reviewed file deliberately when upgrading, then reinstall and repeat the health checks. OS packages are still supplied by the VM's apt repositories.
 
 ## Development checks
 
@@ -250,9 +283,15 @@ Bootstrap checks Linux, non-root execution, and prerequisites; creates private p
 npm test
 ```
 
+Explicit VM integration checks use trusted sleep/failure fixtures, verify aggregate limits and cancellation/recovery, remove their test runs, and make no model requests:
+
+```bash
+npm run test:vm -- --host audit-vm
+```
+
 ## Model service failures
 
-If Codex exits with a model error, the worker records its message in job status and the incomplete report. A cybersecurity policy block is classified as `model_policy_block`. The worker does not retry the request automatically or change the prompt to bypass the block.
+If Codex exits with a model error, the worker records its message in job status and the incomplete report. Delegated-agent errors also retain their provider message and reason code in assignment receipts, rather than becoming only `agent_exit_1`. A cybersecurity policy block is classified as `model_policy_block`. The worker does not retry the request automatically or change the prompt to bypass the block.
 
 If the provider reports that content was flagged for possible cybersecurity risk, follow the access instructions in its error. OpenAI's error may direct authorized security work to [organization status and access](https://platform.openai.com/settings/organization/status-and-access). Access approval and model policy are controlled by the provider; a successful VM login or sandbox check does not grant that access. After access is resolved, start a new run. Existing incomplete reports remain incomplete.
 

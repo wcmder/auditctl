@@ -8,7 +8,7 @@ import { bootstrapScript, codexLoginScript } from './bootstrap.js';
 import { validatePrivateKey } from './private-key.js';
 import { pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
-import { provisionScript } from './provision.js';
+import { provisionScript, prepareWorkerScript } from './provision.js';
 import { promptPassword } from './password.js';
 import { snapshotWorkspace, runAudit, remoteRequest, fetchRun, validRunId } from './pipeline.js';
 
@@ -19,11 +19,13 @@ const help = `auditctl — remote security audit setup
   auditctl remote check --host NAME
   auditctl remote doctor --host NAME
   auditctl remote provision --host ADMIN --public-key-file PATH [--dry-run]
+  auditctl remote prepare-worker --host ADMIN [--dry-run]
   auditctl remote bootstrap --host NAME [--dry-run]
   auditctl remote codex login --host NAME
   auditctl preview WORKSPACE [--details | --json]
   auditctl run WORKSPACE --host NAME [--profile standard] [--detach] [--dry-run]
   auditctl status RUN_ID --host NAME
+  auditctl start RUN_ID --host NAME
   auditctl logs RUN_ID --host NAME
   auditctl fetch RUN_ID --host NAME [--output PATH]
   auditctl cancel RUN_ID --host NAME
@@ -45,7 +47,7 @@ export async function main(args = process.argv.slice(2)) {
     output: { type: 'string' }, detach: { type: 'boolean' }, json: { type: 'boolean' }, details: { type: 'boolean' }, 'max-workspace-mib': { type: 'string' }
   } });
   if (values.help || positionals.length === 0) { console.log(help); return; }
-  if (['preview', 'run', 'status', 'logs', 'fetch', 'cancel'].includes(positionals[0])) {
+  if (['preview', 'run', 'start', 'status', 'logs', 'fetch', 'cancel'].includes(positionals[0])) {
     const [action, target, ...extra] = positionals;
     if (!target || extra.length) throw new Error('Supply exactly one workspace path or run ID');
     if (values['dry-run'] && !['preview', 'run'].includes(action)) throw new Error('--dry-run is supported for preview/run, not ' + action);
@@ -78,11 +80,14 @@ export async function main(args = process.argv.slice(2)) {
     return;
   }
   const command = positionals.join(' ');
-  if (!['credentials set', 'credentials delete', 'remote check', 'remote doctor', 'remote provision', 'remote bootstrap', 'remote codex login'].includes(command)) throw new Error('Unknown command. Use --help');
-  if (values['dry-run'] && !['remote provision', 'remote bootstrap', 'remote codex login'].includes(command)) throw new Error('--dry-run is not supported for ' + command);
+  if (!['credentials set', 'credentials delete', 'remote check', 'remote doctor', 'remote provision', 'remote prepare-worker', 'remote bootstrap', 'remote codex login'].includes(command)) throw new Error('Unknown command. Use --help');
+  if (values['dry-run'] && !['remote provision', 'remote prepare-worker', 'remote bootstrap', 'remote codex login'].includes(command)) throw new Error('--dry-run is not supported for ' + command);
   if (!values.host) throw new Error('--host is required');
   const host = await loadHost(values.host, values['hosts-file']);
-  if (command === 'remote doctor') {
+  if (command === 'remote prepare-worker') {
+    if (values['dry-run']) console.log(prepareWorkerScript);
+    else await withSSH(host, execute => execute(prepareWorkerScript, { sudo: true }));
+  } else if (command === 'remote doctor') {
     console.log(JSON.stringify(await remoteRequest(host, { action: 'doctor' }), null, 2));
   } else if (command === 'credentials set') {
     if (host.auth_type === 'password' && values['key-file']) throw new Error('--key-file does not apply to password hosts');

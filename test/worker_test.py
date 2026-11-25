@@ -16,6 +16,47 @@ spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
+    def test_progress_counts_reads_and_assignments_without_source_content(self):
+        path, _ = self.upload()
+        self.add_agent(path, 'recon', 1)
+        worker.tool_call(path, 'write_report', {'name': 'architecture.md', 'content': 'draft'})
+        progress = worker.progress_summary(path)
+        self.assertEqual(progress['agents'], {'running': 0, 'completed': 1, 'failed': 0})
+        self.assertEqual(progress['source_files_read'], 1)
+        self.assertEqual(progress['reports_written'], 1)
+        self.assertEqual(progress['last_activity']['tool'], 'write_report')
+        self.assertNotIn('draft', json.dumps(progress))
+
+    def test_transport_failure_reports_original_cause(self):
+        event = {'item': {'type': 'mcp_tool_call', 'server': 'auditctl', 'tool': 'delegate',
+                          'error': {'message': 'Transport closed'}}}
+        failure = worker.transport_failure('warning\n' + json.dumps(event))
+        self.assertEqual(failure.code, 'mcp_transport_closed')
+        self.assertIn('delegate', str(failure))
+        self.assertIsNone(worker.transport_failure(json.dumps({'type': 'turn.completed'})))
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux spawning-thread regression')
+    def test_mcp_survives_spawning_thread_exit(self):
+        script = '''
+import json, subprocess, sys, threading, time
+children = []
+def spawn():
+    p = subprocess.Popen([sys.executable, sys.argv[1], '--mcp', '/tmp'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    children.append(p)
+    p.stdin.write(json.dumps({'jsonrpc':'2.0','id':1,'method':'initialize'})+'\\n'); p.stdin.flush()
+    assert json.loads(p.stdout.readline())['id'] == 1
+t = threading.Thread(target=spawn); t.start(); t.join()
+p = children[0]
+try:
+    time.sleep(0.5)
+    assert p.poll() is None, 'MCP died when spawning thread exited'
+    p.stdin.write(json.dumps({'jsonrpc':'2.0','id':2,'method':'ping'})+'\\n'); p.stdin.flush()
+    assert json.loads(p.stdout.readline())['id'] == 2
+finally:
+    p.kill(); p.wait()
+'''
+        subprocess.run([sys.executable, '-c', script, str(Path(spec.origin).resolve())], check=True, timeout=10)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
@@ -30,10 +71,38 @@ class WorkerTests(unittest.TestCase):
     def upload(self):
         data = b'fixture source'
         manifest = {'files': [{'path': 'src/example.txt', 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}], 'total_bytes': len(data)}
-        request = {'run_id': 'run-' + '1' * 32, 'snapshot': {'manifest': manifest, 'files': [{'path': 'src/example.txt', 'data': base64.b64encode(data).decode()}]}}
+        manifest['snapshot_sha256'] = worker.record_hash(manifest['files'])
+        request = {'runtime_lock': json.loads((Path(__file__).parents[1] / 'runtime-lock.json').read_text()), 'run_id': 'run-' + '1' * 32, 'snapshot': {'manifest': manifest, 'files': [{'path': 'src/example.txt', 'data': base64.b64encode(data).decode()}]}}
         with patch.object(worker, 'doctor', return_value={'exit_code': 0}):
             worker.upload(request)
         return worker.run_path(request['run_id']), request
+
+    def add_agent(self, path, purpose, number, record=None, decision='verified'):
+        agent_id = 'agent-' + format(number, '032x')
+        directory = path / 'control/agents' / agent_id
+        directory.mkdir(parents=True)
+        assignment = {'agent_id': agent_id, 'purpose': purpose, 'status': 'completed', 'fingerprints': []}
+        if record:
+            assignment.update(fingerprints=[record['fingerprint']], record_sha256=worker.record_hash(record), record_verdict=record['verdict'],
+                verification={'fingerprint': record['fingerprint'], 'record_sha256': worker.record_hash(record), 'decision': decision,
+                              'reviewed_paths': ['src/example.txt'], 'reason': 'fixture verification'})
+        worker.atomic_json(directory / 'assignment.json', assignment)
+        worker.tool_call(path, 'read_source', {'path': 'src/example.txt'}, role=agent_id)
+        return agent_id
+
+    def fixture_reports(self, path):
+        for number in range(1, 5):
+            self.add_agent(path, 'recon', number)
+        for number in range(5, 7):
+            self.add_agent(path, 'critic', number)
+        manifest = json.loads(worker.read_regular(path, 'manifest.json'))
+        metadata = {'run_status': 'complete', 'run_id': path.name, 'profile': 'standard', 'snapshot_sha256': manifest['snapshot_sha256']}
+        ledger = [{'coverage_id': 'fixture-unit', 'status': 'covered', 'agent_id': 'agent-' + format(1, '032x'),
+                   'starting_paths': ['src/example.txt'], 'reviewed_paths': ['src/example.txt'], 'result_fingerprints': []}]
+        for name in worker.REPORTS:
+            content = json.dumps(metadata) if name == 'run-metadata.json' else json.dumps(ledger) if name == 'coverage-ledger.json' else '[]' if name.endswith('.json') else '# Fixture report'
+            worker.tool_call(path, 'write_report', {'name': name, 'content': content})
+        return ledger
 
     def test_upload_checksums_and_duplicate_run_rejected(self):
         path, request = self.upload()
@@ -82,6 +151,11 @@ class WorkerTests(unittest.TestCase):
         result = worker.bounded_process([sys.executable, '-c', 'print("x"*100000)'], limit=100)
         self.assertEqual(result['blocker'], 'output_limit')
         self.assertEqual(len(result['output']), 100)
+        result = worker.bounded_process([sys.executable, '-c', 'print("x"*100000); print("finished")'], limit=100, output_policy='tail')
+        self.assertEqual(result['exit_code'], 0)
+        self.assertIsNone(result['blocker'])
+        self.assertTrue(result['output_truncated'])
+        self.assertIn('finished', result['output'])
 
     def test_incomplete_job_is_downloadable_without_fabricating_findings(self):
         path, _ = self.upload()
@@ -124,14 +198,12 @@ class WorkerTests(unittest.TestCase):
 
         def fake_process(command, **kwargs):
             if 'exec' in command:
-                for name in worker.REPORTS:
-                    content = '{"run_status":"complete"}' if name == 'run-metadata.json' else '[]' if name.endswith('.json') else '# Fixture report'
-                    worker.tool_call(path, 'write_report', {'name': name, 'content': content})
+                self.fixture_reports(path)
                 return {'exit_code': 0, 'output': '{"fixture":true}\n', 'blocker': None}
             validator_calls.append(command)
             return {'exit_code': 0, 'output': 'PASS: fixture', 'blocker': None}
 
-        with patch.object(worker, 'doctor'), patch.object(worker, 'runtime_check'), patch.object(worker, 'bounded_process', side_effect=fake_process), patch.object(worker, 'skill_root', return_value=self.root):
+        with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'), patch.object(worker, 'bounded_process', side_effect=fake_process), patch.object(worker, 'skill_root', return_value=self.root):
             worker.audit_job(path)
         self.assertEqual(worker.state(path)['status'], 'completed')
         self.assertEqual(len(validator_calls), 2)
@@ -140,7 +212,7 @@ class WorkerTests(unittest.TestCase):
 
     def test_model_failure_becomes_incomplete_and_keeps_source_unchanged(self):
         path, _ = self.upload()
-        with patch.object(worker, 'doctor'), patch.object(worker, 'runtime_check'), patch.object(worker, 'bounded_process', return_value={'exit_code': -9, 'output': 'fixture timeout', 'blocker': 'wall_clock_limit'}):
+        with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'), patch.object(worker, 'bounded_process', return_value={'exit_code': -9, 'output': 'fixture timeout', 'blocker': 'wall_clock_limit'}):
             worker.audit_job(path)
         self.assertEqual(worker.state(path)['status'], 'incomplete')
         self.assertIn('wall_clock_limit', worker.state(path)['reason'])
@@ -148,7 +220,7 @@ class WorkerTests(unittest.TestCase):
 
     def test_cancellation_finalizes_reports_after_process_cleanup(self):
         path, _ = self.upload()
-        with patch.object(worker, 'doctor'), patch.object(worker, 'runtime_check'), patch.object(worker, 'bounded_process', side_effect=worker.UserCancelled()), patch.object(worker.signal, 'signal'):
+        with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'), patch.object(worker, 'bounded_process', side_effect=worker.UserCancelled()), patch.object(worker.signal, 'signal'):
             worker.audit_job(path)
         self.assertEqual(worker.state(path)['status'], 'cancelled')
         self.assertEqual(json.loads(worker.read_regular(path / 'reports', 'run-metadata.json'))['run_status'], 'incomplete')
@@ -157,7 +229,7 @@ class WorkerTests(unittest.TestCase):
         path, _ = self.upload()
         message = 'This content was flagged for possible cybersecurity risk. Request access through your provider.'
         result = {'exit_code': 1, 'output': 'diagnostic warning\n' + json.dumps({'type': 'turn.failed', 'error': {'message': message}}), 'blocker': None}
-        with patch.object(worker, 'doctor'), patch.object(worker, 'runtime_check'), patch.object(worker, 'bounded_process', return_value=result) as process:
+        with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'), patch.object(worker, 'bounded_process', return_value=result) as process:
             worker.audit_job(path)
         self.assertEqual(process.call_count, 1)
         self.assertEqual(worker.state(path)['reason_code'], 'model_policy_block')
@@ -171,6 +243,115 @@ class WorkerTests(unittest.TestCase):
         error = worker.model_failure({'exit_code': 1, 'output': json.dumps({'type': 'error', 'message': 'Quota exceeded'}), 'blocker': None})
         self.assertEqual(error.code, 'model_error')
         self.assertIn('Quota exceeded', str(error))
+
+    def test_long_line_pages_reconstruct_every_character(self):
+        text = '{"long":"' + 'αvalue' * 8000 + '"}\nlast line\n'
+        args, received, pages = {}, '', 0
+        while True:
+            page = worker.text_page(text.encode(), args)
+            received += page['text']
+            pages += 1
+            if not page['truncated']:
+                break
+            args = {'offset': page['next_offset'], 'column': page['next_column']}
+        self.assertGreater(pages, 3)
+        self.assertEqual(received, text)
+        page = worker.text_page(('line\n' * 500).encode(), {'lines': 500})
+        self.assertEqual(page['next_offset'], 200)
+        self.assertTrue(page['truncated'])
+
+    def test_start_failure_can_be_retried_and_queued_job_can_be_cancelled(self):
+        path, _ = self.upload()
+        bad = {'exit_code': 1, 'output': 'fixture failed to start', 'blocker': None}
+        good = {'exit_code': 0, 'output': '', 'blocker': None}
+        with patch.object(worker, 'doctor'), patch.object(worker, 'resource_probe'), patch.object(worker, 'bounded_process', side_effect=[bad, good]):
+            with self.assertRaisesRegex(RuntimeError, 'retryable'):
+                worker.rpc({'action': 'start', 'run_id': path.name})
+        self.assertEqual(worker.state(path)['status'], 'uploaded')
+        with patch.object(worker, 'doctor'), patch.object(worker, 'resource_probe'), patch.object(worker, 'bounded_process', return_value=good) as command:
+            self.assertEqual(worker.rpc({'action': 'start', 'run_id': path.name})['status'], 'queued')
+            self.assertIn('--property=MemoryMax=1073741824', command.call_args.args[0])
+            result = worker.rpc({'action': 'cancel', 'run_id': path.name})
+            self.assertEqual(result['status'], 'cancelled')
+            self.assertTrue(worker.read_regular(path / 'reports', 'REPORT.md'))
+
+    def test_dead_queued_service_recovers_as_incomplete(self):
+        path, _ = self.upload()
+        worker.update(path, status='queued', unit=worker.unit_name(path))
+        with patch.object(worker, 'service_state', return_value={'ActiveState': 'failed', 'Result': 'oom-kill', 'ExecMainStatus': '9'}):
+            result = worker.rpc({'action': 'status', 'run_id': path.name})
+        self.assertEqual(result['status'], 'incomplete')
+        self.assertIn('oom-kill', result['reason'])
+
+    def test_parallel_start_requests_start_only_one_service(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        path, _ = self.upload()
+        barrier = threading.Barrier(2)
+        good = {'exit_code': 0, 'output': '', 'blocker': None}
+        with patch.object(worker, 'doctor', side_effect=lambda _: barrier.wait()), patch.object(worker, 'resource_probe'), patch.object(worker, 'bounded_process', return_value=good) as launch:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(worker.rpc, {'action': 'start', 'run_id': path.name}) for _ in range(2)]
+                successes = 0
+                for future in futures:
+                    try:
+                        future.result(timeout=5)
+                        successes += 1
+                    except ValueError:
+                        pass
+            self.assertEqual(successes, 1)
+            self.assertEqual(launch.call_count, 1)
+
+    def test_cgroup_limits_are_aggregate_and_fail_closed(self):
+        good = {'memory.max': str(worker.JOB_MEMORY), 'memory.swap.max': '0', 'pids.max': str(worker.JOB_TASKS), 'cpu.max': '100000 100000'}
+        worker.check_cgroup_values(good)
+        for field, value in [('memory.max', 'max'), ('pids.max', 'max'), ('cpu.max', 'max 100000'), ('memory.swap.max', 'max')]:
+            with self.assertRaises(RuntimeError):
+                worker.check_cgroup_values({**good, field: value})
+
+    def test_delegated_model_errors_are_not_hidden_as_exit_codes(self):
+        path, _ = self.upload()
+        message = 'This content was flagged for possible cybersecurity risk.'
+        failed = {'exit_code': 1, 'output': json.dumps({'type': 'turn.failed', 'error': {'message': message}}), 'blocker': None}
+        with patch.object(worker, 'bounded_process', return_value=failed):
+            result = worker.tool_call(path, 'delegate', {'purpose': 'hunter', 'task': 'fixture task'})
+        self.assertEqual(result['reason_code'], 'model_policy_block')
+        self.assertIn(message, result['blocker'])
+        self.assertEqual(worker.assignments(path)[result['agent_id']]['status'], 'failed')
+        with self.assertRaises(worker.AuditFailure):
+            worker.tool_call(path, 'delegate', {'purpose': 'hunter', 'task': 'retry forbidden'})
+        with self.assertRaises(worker.AuditFailure):
+            worker.tool_call(path, 'read_source', {'path': 'src/example.txt'})
+
+    def test_record_verification_requires_real_independent_receipts(self):
+        path, _ = self.upload()
+        ledger = self.fixture_reports(path)
+        record = {'fingerprint': 'fixture-boundary', 'verdict': 'confirmed',
+                  'trace': [{'file': 'src/example.txt', 'line': 1}], 'evidence': [{'file': 'src/example.txt', 'line': 1}]}
+        ledger[0]['result_fingerprints'] = [record['fingerprint']]
+        worker.atomic_json(path / 'reports/coverage-ledger.json', ledger)
+        worker.atomic_json(path / 'reports/findings.json', [record])
+        self.assertTrue(any('verification' in error for error in worker.report_consistency(path)))
+        self.add_agent(path, 'candidate_verifier', 10, record)
+        self.add_agent(path, 'record_verifier', 11, record)
+        self.assertEqual(worker.report_consistency(path), [])
+        record['title'] = 'changed after verification'
+        worker.atomic_json(path / 'reports/findings.json', [record])
+        self.assertTrue(any('final record' in error for error in worker.report_consistency(path)))
+        record['trace'][0]['file'] = 'not-uploaded.py'
+        worker.atomic_json(path / 'reports/findings.json', [record])
+        self.assertTrue(any('outside the snapshot' in error for error in worker.report_consistency(path)))
+
+    def test_locked_skill_digest_detects_modification(self):
+        root = self.root / 'skill'
+        root.mkdir()
+        (root / 'SKILL.md').write_text('fixture')
+        original = worker.skill_digest(root)
+        (root / 'SKILL.md').write_text('changed')
+        self.assertNotEqual(original, worker.skill_digest(root))
+        (root / 'link.md').symlink_to(root / 'SKILL.md')
+        with self.assertRaisesRegex(ValueError, 'symlink'):
+            worker.skill_digest(root)
 
 
 if __name__ == '__main__':
