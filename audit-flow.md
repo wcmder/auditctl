@@ -331,6 +331,10 @@ After Codex exits successfully, the worker changes status to `validating` and pe
 
 Only then is the worker status `completed`. These checks establish structural and evidence consistency; they do not mathematically prove a vulnerability or guarantee exhaustive coverage.
 
+After the service and its child processes stop, a systemd post-stop hook saves assignment and source-read receipts in `audit-evidence.json`, preserves progress counters, and removes the uploaded `source/` and agent `control/` working directories. The earlier directory tree describes a running job; these two directories disappear after cleanup. This cleanup also applies to incomplete, cancelled, and crashed jobs. Shared worker code is removed when no uncleaned run needs it. Pending uploads remain retryable.
+
+Reports, manifests, runtime pins, validation results, event/check/worker logs, and job status remain available for review. Source excerpts may remain in reports and logs. Installed tools, the skill package, and authentication persist for reuse. For older terminal jobs, a `status`, `fetch`, or `cancel` request attempts cleanup after confirming the service has stopped. Cleanup errors are recorded in job status and can be retried; saved results do not automatically expire.
+
 A run status and a finding verdict describe different things:
 
 | Value | Meaning |

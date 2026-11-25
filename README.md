@@ -297,6 +297,14 @@ If the provider reports that content was flagged for possible cybersecurity risk
 
 For older runs that only report an exit code, inspect the downloaded `events.jsonl` for `error` or `turn.failed` events. Logs may include source excerpts, so review them locally rather than sharing the complete file.
 
+## Automatic VM cleanup
+
+After a job's service stops, auditctl removes its uploaded `source/` and agent `control/` working directories, including temporary replies and schemas. This applies to completed, incomplete, cancelled, and unexpectedly exited jobs. Before removal, it saves assignment and source-read receipts to `audit-evidence.json` and preserves the final progress counters. Shared worker files are removed only when no uncleaned job references them; pending uploads and running jobs retain their workers.
+
+Reports, event/check logs, the worker diagnostic log, manifest, runtime lock, validation results, and job status remain on the VM for review and repeated downloads. Logs and reports can still contain source excerpts. Installed tools, the Cloudflare skill, and authentication remain available for future audits. This is execution-data cleanup, not secure erasure or automatic expiration of saved results.
+
+New runs use a systemd post-stop hook, so cleanup also runs after SSH disconnects or forced termination. For older terminal runs, `status`, `fetch`, or `cancel` attempts cleanup once their service has stopped. Interrupted cleanup is retryable; a `cleanup_error` in status means data was retained or cleanup needs another attempt. An uploaded job whose startup failed remains intact for `start` to retry.
+
 ## Current scope
 
-The pipeline supports Codex on a provisioned Ubuntu/Debian VM and local macOS Keychain credentials. Other model runtimes, automatic VM creation, live log streaming, automatic remote retention cleanup, and prior-run reconciliation are not implemented. Full audits require a compatible Codex CLI; unsupported runtime flags or native tools stop the run with an explicit blocker.
+The pipeline supports Codex on a provisioned Ubuntu/Debian VM and local macOS Keychain credentials. Other model runtimes, automatic VM creation, live log streaming, automatic expiration of saved results, and prior-run reconciliation are not implemented. Full audits require a compatible Codex CLI; unsupported runtime flags or native tools stop the run with an explicit blocker.

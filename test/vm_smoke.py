@@ -28,12 +28,25 @@ def run_vm_smoke(worker, lock):
         worker.upload(request)
         path = worker.run_path(run_id)
         runner = path / 'control' / 'trusted-fixture.py'
-        runner.write_text(script)
+        runner.write_text('import sys\nif sys.argv[1] == "--cleanup":\n exec(' + repr(original_worker)
+                          + ')\nelse:\n' + ''.join(' ' + line + '\n' for line in script.splitlines()))
         worker.update(path, worker=str(runner))
         units.append(worker.unit_name(path))
         return path
 
     try:
+        completed = fixture('''import json,os,pathlib,sys
+p=pathlib.Path(sys.argv[2])
+value=json.loads((p/'job.json').read_text()); value['status']='completed'
+(p/'fixture-state.tmp').write_text(json.dumps(value)); os.replace(p/'fixture-state.tmp',p/'job.json')
+''')
+        worker.rpc({'action': 'start', 'run_id': completed.name})
+        deadline = time.monotonic() + 10
+        while not worker.state(completed).get('cleanup', {}).get('completed_at') and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert worker.state(completed).get('cleanup', {}).get('completed_at'), worker.state(completed)
+        assert not (completed / 'source').exists() and not (completed / 'control').exists()
+
         sleeper = '''import fcntl,json,os,pathlib,sys,time
 p=pathlib.Path(sys.argv[2])
 with open(p/'.state.lock','a') as guard:
@@ -55,11 +68,14 @@ time.sleep(90)
         worker.check_cgroup_values(kernel)
         assert worker.rpc({'action': 'cancel', 'run_id': running.name})['status'] == 'cancelled'
         assert worker.rpc({'action': 'fetch', 'run_id': running.name})['files']
+        assert not (running / 'source').exists() and not (running / 'control').exists()
+        assert worker.state(running)['cleanup']['completed_at']
         assert worker.service_state(worker.unit_name(running)).get('ActiveState') not in ('active', 'activating')
 
         queued = fixture('import time\ntime.sleep(90)\n')
         assert worker.rpc({'action': 'start', 'run_id': queued.name})['status'] == 'queued'
         assert worker.rpc({'action': 'cancel', 'run_id': queued.name})['status'] == 'cancelled'
+        assert not (queued / 'source').exists() and not (queued / 'control').exists()
 
         failed = fixture("raise RuntimeError('trusted startup failure fixture')\n")
         worker.rpc({'action': 'start', 'run_id': failed.name})
@@ -71,8 +87,10 @@ time.sleep(90)
             time.sleep(0.1)
         assert status['status'] == 'incomplete', status
         assert 'Worker service exited' in status['reason']
+        assert not (failed / 'source').exists() and not (failed / 'control').exists()
         return {'aggregate_limits': kernel, 'running_cancel': 'passed', 'queued_cancel': 'passed',
-                'failed_service_recovery': 'passed', 'fetch_incomplete': 'passed', 'model_requests': 0}
+                'failed_service_recovery': 'passed', 'fetch_incomplete': 'passed', 'terminal_cleanup': 'passed',
+                'normal_exit_cleanup': 'passed', 'model_requests': 0}
     finally:
         for unit in units:
             worker.bounded_process(['/usr/bin/systemctl', '--user', 'stop', unit], env=worker.systemd_env(), seconds=20)

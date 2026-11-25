@@ -16,6 +16,45 @@ spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
+    def test_terminal_cleanup_preserves_results_and_active_worker_references(self):
+        path, _ = self.upload()
+        agent = self.add_agent(path, 'recon', 1)
+        worker_file = Path(worker.state(path)['worker'])
+        active = worker.ROOT / 'runs' / ('run-' + '2' * 32)
+        active.mkdir()
+        worker.atomic_json(active / 'job.json', {'status': 'uploaded', 'worker': str(worker_file)})
+        worker.incomplete(path, 'fixture finished')
+        worker.cleanup_run(path)
+        self.assertFalse((path / 'source').exists())
+        self.assertFalse((path / 'control').exists())
+        self.assertTrue(worker_file.exists())
+        evidence = json.loads(worker.read_regular(path, 'audit-evidence.json', 8 * 1024 * 1024))
+        self.assertIn(agent, evidence['assignments'])
+        self.assertIn('src/example.txt', evidence['source_reads'][agent])
+        self.assertEqual(worker.progress_summary(path)['source_files_read'], 1)
+        result = worker.rpc({'action': 'fetch', 'run_id': path.name})
+        self.assertIn('REPORT.md', {entry['name'] for entry in result['files']})
+        worker.cleanup_run(path)  # Idempotent.
+        worker.atomic_json(active / 'job.json', {'status': 'cancelled', 'worker': str(worker_file), 'cleanup': {'completed_at': 1}})
+        worker.prune_workers()
+        self.assertFalse(worker_file.exists())
+
+    def test_cleanup_resumes_after_interrupted_removal_and_skips_active_runs(self):
+        path, _ = self.upload()
+        worker.cleanup_run(path)
+        self.assertTrue((path / 'source').exists())
+        worker.incomplete(path, 'fixture finished')
+        remove = worker.shutil.rmtree
+        def interrupt(directory):
+            remove(directory)
+            raise OSError('interrupted removal')
+        with patch.object(worker.shutil, 'rmtree', side_effect=interrupt):
+            with self.assertRaises(OSError):
+                worker.cleanup_run(path)
+        worker.cleanup_run(path)
+        self.assertFalse((path / 'control').exists())
+        self.assertTrue(worker.state(path)['cleanup']['completed_at'])
+
     def test_progress_counts_reads_and_assignments_without_source_content(self):
         path, _ = self.upload()
         self.add_agent(path, 'recon', 1)

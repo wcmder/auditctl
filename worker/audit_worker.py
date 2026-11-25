@@ -741,6 +741,9 @@ TOOLS = [
 
 
 def progress_summary(path):
+    current = state(path)
+    if 'progress' in current.get('cleanup', {}):
+        return current['cleanup']['progress']
     agents = assignments(path)
     counts = {status: sum(a.get('status') == status for a in agents.values())
               for status in ('running', 'completed', 'failed')}
@@ -758,6 +761,70 @@ def progress_summary(path):
             'source_files_read': len(reviewed),
             'reports_written': sum((path / 'reports' / name).is_file() for name in REPORTS),
             'last_activity': activity}
+
+
+def prune_workers():
+    # Upload publishes its worker and job reference under this same root lock.
+    with job_lock(ROOT):
+        needed = set()
+        for run in (ROOT / 'runs').iterdir():
+            if not RUN_ID.fullmatch(run.name) or run.is_symlink() or not run.is_dir():
+                continue
+            try:
+                job = state(run)
+            except (OSError, ValueError):
+                return  # Fail conservatively if references cannot be inspected.
+            if not job.get('cleanup', {}).get('completed_at'):
+                needed.add(job.get('worker'))
+        for entry in (ROOT / 'workers').iterdir():
+            if re.fullmatch(r'[0-9a-f]{64}\.py', entry.name) and str(entry) not in needed:
+                entry.unlink(missing_ok=True)
+
+
+def cleanup_run(path):
+    """Called only after the job service has stopped; retain fetchable evidence."""
+    with job_lock(path):
+        current = state(path)
+        if current['status'] not in ('completed', 'incomplete', 'cancelled'):
+            return current
+        if not current.get('cleanup', {}).get('completed_at'):
+            if 'progress' not in current.get('cleanup', {}):
+                progress = progress_summary(path)
+                # Persist compact read/assignment evidence before removing working files.
+                evidence = {'assignments': assignments(path), 'source_reads': {},
+                            'source_snapshot_sha256': json.loads(read_regular(path, 'manifest.json', 8 * 1024 * 1024)).get('snapshot_sha256')}
+                for entry in (path / 'control').glob('reads-*.json'):
+                    evidence['source_reads'][entry.name[6:-5]] = json.loads(read_regular(path / 'control', entry.name, 8 * 1024 * 1024))
+                data = json.dumps(evidence, ensure_ascii=False).encode()
+                if len(data) > 8 * 1024 * 1024:
+                    raise RuntimeError('Cleanup evidence exceeds 8 MiB; working files retained')
+                atomic_bytes(path / 'audit-evidence.json', data)
+                # Save progress first so interrupted cleanup can resume after partial deletion.
+                current['cleanup'] = {'progress': progress}
+                atomic_json(path / 'job.json', current)
+            for name in ('source', 'control'):
+                directory = path / name
+                if directory.is_symlink():
+                    directory.unlink()
+                elif directory.exists():
+                    shutil.rmtree(directory)
+            current['cleanup']['completed_at'] = time.time()
+            current.pop('cleanup_error', None)
+            atomic_json(path / 'job.json', current)
+    prune_workers()
+    return state(path)
+
+
+def cleanup_stopped_run(path):
+    current = state(path)
+    if current['status'] not in ('completed', 'incomplete', 'cancelled'):
+        return
+    if current.get('unit') and service_state(current['unit']).get('ActiveState') in ('active', 'activating', 'deactivating', 'reloading'):
+        return
+    try:
+        cleanup_run(path)
+    except Exception as error:
+        update(path, cleanup_error=str(error)[:1000])
 
 
 def tool_call(path, name, args, role='coordinator'):
@@ -1057,20 +1124,21 @@ def upload(request):
             raise ValueError('Snapshot byte count mismatch')
         atomic_json(path / 'manifest.json', manifest)
         atomic_json(path / 'runtime-lock.json', validate_runtime_lock(request.get('runtime_lock')))
-        worker_dir = ROOT / 'workers'
-        worker_dir.mkdir(exist_ok=True, mode=0o700)
-        worker_data = CODE.encode()  # CODE is supplied by the trusted SSH launcher, not uploaded source.
-        worker = worker_dir / (hashlib.sha256(worker_data).hexdigest() + '.py')
-        if not worker.exists():
-            atomic_bytes(worker, worker_data)
-        profile = request.get('profile', 'standard')
-        if profile not in ('quick', 'standard', 'deep'):
-            raise ValueError('Invalid profile')
-        timeout = request.get('timeout_seconds', 1800)
-        if type(timeout) is not int or not 60 <= timeout <= 14400:
-            raise ValueError('Timeout must be between 60 and 14400 seconds')
-        atomic_json(path / 'job.json', {'run_id': run_id, 'status': 'uploaded', 'worker': str(worker), 'profile': profile,
-                                     'model': request.get('model'), 'timeout_seconds': timeout, 'created_at': time.time()})
+        with job_lock(ROOT):
+            worker_dir = ROOT / 'workers'
+            worker_dir.mkdir(exist_ok=True, mode=0o700)
+            worker_data = CODE.encode()  # CODE is supplied by the trusted SSH launcher, not uploaded source.
+            worker = worker_dir / (hashlib.sha256(worker_data).hexdigest() + '.py')
+            if not worker.exists():
+                atomic_bytes(worker, worker_data)
+            profile = request.get('profile', 'standard')
+            if profile not in ('quick', 'standard', 'deep'):
+                raise ValueError('Invalid profile')
+            timeout = request.get('timeout_seconds', 1800)
+            if type(timeout) is not int or not 60 <= timeout <= 14400:
+                raise ValueError('Timeout must be between 60 and 14400 seconds')
+            atomic_json(path / 'job.json', {'run_id': run_id, 'status': 'uploaded', 'worker': str(worker), 'profile': profile,
+                                         'model': request.get('model'), 'timeout_seconds': timeout, 'created_at': time.time()})
         doctor(path)
         return state(path)
     except Exception:
@@ -1114,6 +1182,7 @@ def rpc(request):
             current.update(status='queued', unit=unit, queued_at=time.time(), updated_at=time.time())
             atomic_json(path / 'job.json', current)
             args = service_command(unit, ['/usr/bin/python3', current['worker'], '--job', str(path)], seconds=current['timeout_seconds'] + 120)
+            args[1:1] = ['--property=ExecStopPost=/usr/bin/python3 ' + current['worker'] + ' --cleanup ' + str(path)]
             args[1:1] = ['--property=StandardOutput=append:' + str(path / 'worker.log'), '--property=StandardError=append:' + str(path / 'worker.log')]
             result = bounded_process(args, env=systemd_env(), seconds=30)
             if result['exit_code'] or result['blocker']:
@@ -1150,14 +1219,20 @@ def rpc(request):
                     raise ProcessLookupError()
             except (ProcessLookupError, FileNotFoundError):
                 incomplete(path, 'Worker exited unexpectedly')
+        cleanup_stopped_run(path)
         return {**state(path), 'progress': progress_summary(path)}
     if action == 'cancel':
         with job_lock(path):
             current = state(path)
             if current['status'] in ('completed', 'incomplete', 'cancelled'):
-                return current
-            current.update(cancel_requested=True, status='cancelling', updated_at=time.time())
-            atomic_json(path / 'job.json', current)
+                already_terminal = True
+            else:
+                already_terminal = False
+                current.update(cancel_requested=True, status='cancelling', updated_at=time.time())
+                atomic_json(path / 'job.json', current)
+        if already_terminal:
+            cleanup_stopped_run(path)
+            return state(path)
         if current.get('unit'):
             result = bounded_process(['/usr/bin/systemctl', '--user', 'stop', current['unit']], env=systemd_env(), seconds=25)
             if result['exit_code'] or result['blocker']:
@@ -1167,10 +1242,13 @@ def rpc(request):
             if state(path)['status'] != 'cancelled':
                 incomplete(path, 'Cancelled by user')
                 update(path, status='cancelled')
+            cleanup_stopped_run(path)
             return state(path)
         if not current.get('pid'):
             incomplete(path, 'Cancelled before model execution')
-            return update(path, status='cancelled')
+            update(path, status='cancelled')
+            cleanup_stopped_run(path)
+            return state(path)
         # Stop Codex and every MCP child group tracked by the worker (SIGTERM handler below).
         command = Path('/proc/' + str(current['pid']) + '/cmdline').read_bytes().split(b'\0')
         if b'--job' not in command or str(path).encode() not in command:
@@ -1181,6 +1259,8 @@ def rpc(request):
         current = state(path)
         if current['status'] not in ('completed', 'incomplete', 'cancelled'):
             raise ValueError('Results are not ready; use status')
+        cleanup_stopped_run(path)
+        current = state(path)
         names = [*REPORTS, 'job.json', 'manifest.json', 'runtime-lock.json', 'audit-evidence.json', 'validation.json', 'events.jsonl', 'checks.jsonl']
         result = []
         for name in names:
@@ -1200,6 +1280,7 @@ def rpc(request):
 
 
 def main():
+    global ROOT
     os.umask(0o077)
     if len(sys.argv) > 1 and sys.argv[1] == '--mcp':
         watch_parent_process()
@@ -1210,6 +1291,19 @@ def main():
             raise UserCancelled()
         signal.signal(signal.SIGTERM, cancelled)
         audit_job(path)
+    elif len(sys.argv) > 1 and sys.argv[1] == '--cleanup':
+        ROOT = Path(sys.argv[2]).parent.parent
+        path = run_path(Path(sys.argv[2]).name)
+        current = state(path)
+        if current['status'] not in ('completed', 'incomplete', 'cancelled'):
+            incomplete(path, 'Worker service exited: ' + os.environ.get('SERVICE_RESULT', 'unknown')
+                       + '; status ' + os.environ.get('EXIT_STATUS', 'unknown'))
+            if current.get('cancel_requested'):
+                update(path, status='cancelled')
+        try:
+            cleanup_run(path)
+        except Exception as error:
+            update(path, cleanup_error=str(error)[:1000])
     else:
         try:
             raw = sys.stdin.buffer.read(192 * 1024 * 1024 + 1)
