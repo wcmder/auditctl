@@ -5,3 +5,5 @@ audit-results/
 *.pem
 *.key
 .DS_Store
+__pycache__/
+*.pyc

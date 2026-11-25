@@ -10,17 +10,27 @@ import { pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { provisionScript } from './provision.js';
 import { promptPassword } from './password.js';
+import { snapshotWorkspace, runAudit, remoteRequest, fetchRun, validRunId } from './pipeline.js';
 
 const help = `auditctl — remote security audit setup
 
   auditctl credentials set --host NAME [--key-file PATH]
   auditctl credentials delete --host NAME
   auditctl remote check --host NAME
+  auditctl remote doctor --host NAME
   auditctl remote provision --host ADMIN --public-key-file PATH [--dry-run]
   auditctl remote bootstrap --host NAME [--dry-run]
   auditctl remote codex login --host NAME
+  auditctl preview WORKSPACE [--details | --json]
+  auditctl run WORKSPACE --host NAME [--profile standard] [--detach] [--dry-run]
+  auditctl status RUN_ID --host NAME
+  auditctl logs RUN_ID --host NAME
+  auditctl fetch RUN_ID --host NAME [--output PATH]
+  auditctl cancel RUN_ID --host NAME
 
-Options: --hosts-file PATH (default: ./hosts.json), --help
+Options: --hosts-file PATH (default: ./hosts.json), --model MODEL, --timeout SECONDS,
+         --max-workspace-mib N (default: 64, maximum: 128),
+         --profile quick|standard|deep, --output PATH, --details, --json, --help
 SSH-key hosts support unencrypted private keys in this release.
 Password hosts prompt securely when setting credentials.
 Key files are read locally and stored in macOS Keychain; no secret arguments.
@@ -30,14 +40,51 @@ Bootstrap installs Codex and the skill; it does not run an audit.
 export async function main(args = process.argv.slice(2)) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     host: { type: 'string' }, 'hosts-file': { type: 'string' },
-    'key-file': { type: 'string' }, 'public-key-file': { type: 'string' }, 'dry-run': { type: 'boolean' }, help: { type: 'boolean' }
+    'key-file': { type: 'string' }, 'public-key-file': { type: 'string' }, 'dry-run': { type: 'boolean' }, help: { type: 'boolean' },
+    profile: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' },
+    output: { type: 'string' }, detach: { type: 'boolean' }, json: { type: 'boolean' }, details: { type: 'boolean' }, 'max-workspace-mib': { type: 'string' }
   } });
   if (values.help || positionals.length === 0) { console.log(help); return; }
+  if (['preview', 'run', 'status', 'logs', 'fetch', 'cancel'].includes(positionals[0])) {
+    const [action, target, ...extra] = positionals;
+    if (!target || extra.length) throw new Error('Supply exactly one workspace path or run ID');
+    if (values['dry-run'] && !['preview', 'run'].includes(action)) throw new Error('--dry-run is supported for preview/run, not ' + action);
+    if (action === 'preview' || values['dry-run']) {
+      const snapshot = await snapshotWorkspace(target, { includeData: false, hostsFile: values['hosts-file'], maxWorkspaceMib: values['max-workspace-mib'] });
+      if (values.json) console.log(JSON.stringify(snapshot.manifest, null, 2));
+      else {
+        console.log(`${snapshot.manifest.files.length} files, ${(snapshot.manifest.total_bytes / 1024 / 1024).toFixed(2)} MiB (${snapshot.manifest.total_bytes} bytes)`);
+        if (values.details) {
+          for (const file of snapshot.manifest.files) console.log(JSON.stringify(file.path));
+        }
+        console.log('Git ignore rules and built-in credential exclusions applied. Symlinks and submodules are rejected.');
+        if (values['dry-run']) console.log('Dry run: no VM connection or model request.');
+      }
+      return;
+    }
+    if (!values.host) throw new Error('--host is required');
+    const host = await loadHost(values.host, values['hosts-file']);
+    if (action === 'run') {
+      await runAudit(host, target, { profile: values.profile, model: values.model, timeout: values.timeout,
+        detach: values.detach, output: values.output, hostsFile: values['hosts-file'], hostAlias: values.host, maxWorkspaceMib: values['max-workspace-mib'] });
+    } else {
+      if (!validRunId(target)) throw new Error('Invalid run ID');
+      if (action === 'fetch') console.log(JSON.stringify(await fetchRun(host, target, values.output), null, 2));
+      else {
+        const result = await remoteRequest(host, { action, run_id: target });
+        console.log(action === 'logs' ? result.log : JSON.stringify(result, null, 2));
+      }
+    }
+    return;
+  }
   const command = positionals.join(' ');
-  if (!['credentials set', 'credentials delete', 'remote check', 'remote provision', 'remote bootstrap', 'remote codex login'].includes(command)) throw new Error('Unknown command. Use --help');
+  if (!['credentials set', 'credentials delete', 'remote check', 'remote doctor', 'remote provision', 'remote bootstrap', 'remote codex login'].includes(command)) throw new Error('Unknown command. Use --help');
+  if (values['dry-run'] && !['remote provision', 'remote bootstrap', 'remote codex login'].includes(command)) throw new Error('--dry-run is not supported for ' + command);
   if (!values.host) throw new Error('--host is required');
   const host = await loadHost(values.host, values['hosts-file']);
-  if (command === 'credentials set') {
+  if (command === 'remote doctor') {
+    console.log(JSON.stringify(await remoteRequest(host, { action: 'doctor' }), null, 2));
+  } else if (command === 'credentials set') {
     if (host.auth_type === 'password' && values['key-file']) throw new Error('--key-file does not apply to password hosts');
     if (host.auth_type === 'ssh-key' && !values['key-file']) throw new Error('--key-file is required');
     const secret = host.auth_type === 'password' ? await promptPassword() : await readFile(values['key-file'], 'utf8');

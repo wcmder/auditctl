@@ -1,0 +1,34 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, access, realpath, symlink } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { saveResults } from '../src/pipeline.js';
+
+const pack = (name, content) => {
+  const data = Buffer.from(content);
+  return { name, data: data.toString('base64'), sha256: createHash('sha256').update(data).digest('hex') };
+};
+const fixture = () => {
+  const job = { run_id: 'run-' + '1'.repeat(32), status: 'incomplete' };
+  return { job, files: [pack('job.json', JSON.stringify(job)), pack('manifest.json', '{}'), pack('run-metadata.json', '{}'), pack('REPORT.md', '# Incomplete audit')] };
+};
+test('results verify checksums, reject traversal and do not overwrite', async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'auditctl-results-')));
+  try {
+    const output = join(temp, 'results');
+    await saveResults(fixture(), output);
+    assert.equal(await readFile(join(output, 'REPORT.md'), 'utf8'), '# Incomplete audit');
+    await assert.rejects(saveResults(fixture(), output), /File exists/);
+    await symlink(temp, join(temp, 'linked-parent'));
+    await assert.rejects(saveResults(fixture(), join(temp, 'linked-parent', 'escape')));
+    await assert.rejects(access(join(temp, 'escape')));
+    const unsafe = fixture();
+    unsafe.files.push(pack('../outside', 'no'));
+    await assert.rejects(saveResults(unsafe, join(temp, 'unsafe')), /Unsafe/);
+    await assert.rejects(access(join(temp, 'unsafe')));
+    const corrupt = fixture(); corrupt.files[0].sha256 = '0'.repeat(64);
+    await assert.rejects(saveResults(corrupt, join(temp, 'corrupt')), /checksum/);
+  } finally { await rm(temp, { recursive: true, force: true }); }
+});

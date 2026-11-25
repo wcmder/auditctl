@@ -21,7 +21,8 @@ else
   echo 'Codex installed but authentication is required.'
   echo 'Run locally: auditctl remote codex login --host <your-auditor-host-alias>'
 fi
-echo 'Codex and skill installation finished. Audit execution and full sandbox policy are not yet implemented.'
+echo 'Codex and skill installation finished.'
+echo 'Next: auditctl remote doctor --host <your-auditor-host-alias>, then auditctl preview <workspace>.'
 `;
 
 export const codexLoginScript = `set -eu

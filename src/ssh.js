@@ -17,10 +17,12 @@ export function remoteExecution(script, { sudo = false, password } = {}) {
 }
 
 function executeWith(host, env, password) {
-  return (script, { sudo = false } = {}) => {
+  const execute = (script, { sudo = false } = {}) => {
     const execution = remoteExecution(script, { sudo: sudo && host.username !== 'root', password });
     return run('ssh', [...sshArgs(host), execution.command], { input: execution.input, env, inherit: true });
   };
+  execute.request = (command, input) => run('ssh', [...sshArgs(host), command], { input, env });
+  return execute;
 }
 
 export function sshArgs(host, { interactive = process.stdin.isTTY === true } = {}) {

@@ -1,0 +1,109 @@
+import { readFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { resolve, relative } from 'node:path';
+import { run } from './process.js';
+import { withSSH } from './ssh.js';
+
+const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
+export const validRunId = id => /^run-[0-9a-f]{32}$/.test(id);
+const DOWNLOAD_NAMES = new Set(['run-metadata.json', 'architecture.md', 'coverage-ledger.json', 'findings.json', 'REPORT.md', 'FINDINGS-DETAIL.md', 'NEEDS-VALIDATION.md', 'job.json', 'manifest.json', 'validation.json', 'events.jsonl', 'checks.jsonl']);
+
+export async function snapshotWorkspace(workspace, { includeData = true, hostsFile = 'hosts.json', output, maxWorkspaceMib = 64 } = {}) {
+  const limit = Number(maxWorkspaceMib);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 128) throw new Error('--max-workspace-mib must be an integer between 1 and 128');
+  const root = resolve(workspace);
+  const exclusions = [relative(root, resolve(hostsFile))];
+  if (output && !relative(root, resolve(output)).startsWith('..')) {
+    throw new Error('Choose an output directory outside the audited workspace, or use the default audit-results directory');
+  }
+  const response = await run('python3', [fileURLToPath(new URL('../helpers/snapshot.py', import.meta.url))], {
+    input: JSON.stringify({ workspace: root, exclude: exclusions, include_data: includeData, max_workspace_mib: limit }),
+    maxOutput: 192 * 1024 * 1024
+  });
+  return JSON.parse(response);
+}
+
+export async function remoteRequest(host, request) {
+  if (request.run_id && !validRunId(request.run_id)) throw new Error('Invalid run ID');
+  const code = await readFile(new URL('../worker/audit_worker.py', import.meta.url), 'utf8');
+  const encoded = Buffer.from(code).toString('base64');
+  const launcher = `import base64\nCODE=base64.b64decode('${encoded}').decode('utf8')\nexec(compile(CODE,'<auditctl-worker>','exec'))`;
+  const output = await withSSH(host, execute => execute.request(`python3 -c ${quote(launcher)}`, JSON.stringify(request)));
+  let response;
+  try { response = JSON.parse(output); }
+  catch { throw new Error('VM returned an invalid worker response'); }
+  if (!response.ok) throw new Error(response.error || 'Remote worker failed');
+  return response.result;
+}
+
+export async function saveResults(result, destination) {
+  if (!result.job || !validRunId(result.job.run_id) || !Array.isArray(result.files)) throw new Error('Invalid results response');
+  if (!['completed', 'incomplete', 'cancelled'].includes(result.job.status)) throw new Error('Results are not in a terminal state');
+  // Validate the complete response before creating anything on disk.
+  const seen = new Set();
+  let total = 0;
+  const entries = result.files.map(file => {
+    if (!DOWNLOAD_NAMES.has(file.name) || seen.has(file.name)) throw new Error('Unsafe or duplicate result filename');
+    seen.add(file.name);
+    if (typeof file.data !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(file.data)) throw new Error('Invalid result encoding');
+    const data = Buffer.from(file.data, 'base64');
+    total += data.length;
+    if (data.length > 8 * 1024 * 1024 || total > 40 * 1024 * 1024) throw new Error('Result size limit exceeded');
+    if (createHash('sha256').update(data).digest('hex') !== file.sha256) throw new Error('Result checksum mismatch');
+    return { name: file.name, data };
+  });
+  const required = ['job.json', 'manifest.json', 'REPORT.md', 'run-metadata.json'];
+  if (required.some(name => !seen.has(name))) throw new Error('Result bundle is missing required files');
+  const jobFile = JSON.parse(entries.find(file => file.name === 'job.json').data);
+  if (jobFile.run_id !== result.job.run_id || jobFile.status !== result.job.status) throw new Error('Result status mismatch');
+  if (result.job.status === 'completed') {
+    for (const name of ['architecture.md', 'coverage-ledger.json', 'findings.json', 'FINDINGS-DETAIL.md', 'NEEDS-VALIDATION.md']) {
+      if (!seen.has(name)) throw new Error('Completed result bundle is missing ' + name);
+    }
+    const validation = entries.find(file => file.name === 'validation.json');
+    if (!validation || JSON.parse(validation.data).valid !== true) throw new Error('Completed report lacks successful validation');
+  }
+  const root = resolve(destination);
+  await run('python3', [fileURLToPath(new URL('../helpers/save_results.py', import.meta.url))], {
+    input: JSON.stringify({ target: root, files: result.files })
+  });
+  return root;
+}
+
+export async function fetchRun(host, runId, output) {
+  const result = await remoteRequest(host, { action: 'fetch', run_id: runId });
+  if (result.job?.run_id !== runId) throw new Error('VM returned results for a different run');
+  const directory = output ? resolve(output) : resolve('audit-results', runId);
+  const path = await saveResults(result, directory);
+  return { path, job: result.job };
+}
+
+export async function runAudit(host, workspace, options = {}) {
+  const profile = options.profile ?? 'standard';
+  if (!['quick', 'standard', 'deep'].includes(profile)) throw new Error('Profile must be quick, standard or deep');
+  const timeout = Number(options.timeout ?? 1800);
+  if (!Number.isInteger(timeout) || timeout < 60 || timeout > 14400) throw new Error('Timeout must be 60–14400 seconds');
+  const snapshot = await snapshotWorkspace(workspace, { hostsFile: options.hostsFile, output: options.output, maxWorkspaceMib: options.maxWorkspaceMib });
+  if (!snapshot.manifest.files.length) throw new Error('Workspace contains no eligible files');
+  const runId = 'run-' + randomUUID().replaceAll('-', '');
+  console.log(`Run ${runId}: ${snapshot.manifest.files.length} files, ${snapshot.manifest.total_bytes} bytes; profile ${profile}`);
+  await remoteRequest(host, { action: 'upload', run_id: runId, snapshot, profile, timeout_seconds: timeout, model: options.model });
+  await remoteRequest(host, { action: 'start', run_id: runId });
+  console.log(`Started on VM. Reconnect with: auditctl status ${runId} --host ${options.hostAlias}`);
+  if (options.detach) return { run_id: runId, status: 'queued' };
+  let last;
+  const deadline = Date.now() + (timeout + 180) * 1000;
+  while (Date.now() < deadline) {
+    const job = await remoteRequest(host, { action: 'status', run_id: runId });
+    if (job.status !== last) { console.log(`Audit ${job.status}${job.reason ? ': ' + job.reason : ''}`); last = job.status; }
+    if (['completed', 'incomplete', 'cancelled'].includes(job.status)) {
+      const result = await fetchRun(host, runId, options.output);
+      console.log(`Results saved to ${result.path}`);
+      if (job.status !== 'completed') process.exitCode = 2;
+      return job;
+    }
+    await new Promise(resolve => setTimeout(resolve, 10000));
+  }
+  throw new Error(`Stopped waiting; the VM job may still be running. Use auditctl status ${runId} --host ${options.hostAlias}`);
+}
