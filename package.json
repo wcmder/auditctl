@@ -4,6 +4,6 @@
   "private": true,
   "type": "module",
   "bin": { "auditctl": "src/cli.js" },
-  "scripts": { "test": "node --test", "test:vm": "node scripts/vm-smoke.js", "start": "node src/cli.js" },
+  "scripts": { "test": "node --test", "test:sandbox": "node scripts/sandbox-tests.js", "test:vm": "node scripts/vm-smoke.js", "start": "node src/cli.js" },
   "engines": { "node": ">=22" }
 }

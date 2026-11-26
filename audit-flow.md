@@ -238,7 +238,7 @@ Critics examine whether the audit has covered the relevant source surfaces and s
 
 Candidate verifiers independently challenge proposed findings and their evidence. Final record verifiers review the exact saved version of a finding, including its verdict and source claims. These checks separate discovering a possible issue from approving what the final report says about it. The coordinator reconciles returned evidence and makes the shared report changes; delegated agents do not directly edit those reports.
 
-Delegated agents receive their focused task and the restricted worker tools. They cannot write shared reports or delegate further. Native Codex collaboration is disabled; delegation is implemented by auditctl's worker.
+Delegated agents receive their focused task and the restricted worker tools. They cannot write shared reports, delegate further, or read checkpoint replies from other agents. Checkpoint inspection is reserved for the coordinator so independent reviews do not gain access to prior agent replies through that tool. Native Codex collaboration is disabled; delegation is implemented by auditctl's worker.
 
 Each delegated session is bounded to 600 seconds or the remaining run time, whichever is shorter. The worker permits up to 64 delegated assignments in total. `delegate_batch` runs up to four independent agents concurrently by default and returns their results together in input order. Process-held file locks enforce the shared slot limit across delegated processes. The MCP call waits for the batch, while each agent has its own MCP bridge for source reads and checks. The coordinator remains separate from these delegated slots.
 
@@ -437,3 +437,4 @@ sequenceDiagram
 | VM provisioning and pinned bootstrap | [src/provision.js](src/provision.js), [src/bootstrap.js](src/bootstrap.js), [runtime-lock.json](runtime-lock.json) |
 | Job lifecycle, MCP, delegation, sandbox, and report checks | [worker/audit_worker.py](worker/audit_worker.py) |
 | Explicit VM checks without model requests | [scripts/vm-smoke.js](scripts/vm-smoke.js), [test/vm_smoke.py](test/vm_smoke.py) |
+| Regression suite in an isolated VM sandbox | [scripts/sandbox-tests.js](scripts/sandbox-tests.js) |

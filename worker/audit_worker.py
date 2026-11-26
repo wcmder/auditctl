@@ -62,7 +62,8 @@ def model_failure(result):
     if result.get('blocker'):
         return AuditFailure('Codex stopped: ' + result['blocker'] + '; inspect events.jsonl', result['blocker'])
     output = result.get('output', '')
-    if 'token_revoked' in output or 'refresh token was revoked' in output.lower():
+    diagnostics = '\n'.join(line for line in output.splitlines() if not line.lstrip().startswith(('{', '[')))
+    if 'token_revoked' in diagnostics or 'refresh token was revoked' in diagnostics.lower():
         return AuditFailure('Codex authentication was revoked. Sign in again with auditctl remote codex login --host <host>, then resume this run.', 'codex_auth_revoked')
     message = None
     for line in result.get('output', '').splitlines():
@@ -78,6 +79,8 @@ def model_failure(result):
             message = event['error']['message']
     if message:
         message = re.sub(r'[\x00-\x1f\x7f]', ' ', message)[:2000]
+        if 'not authenticated with one of your authorized hardware keys' in message.lower():
+            return AuditFailure('Codex Daybreak authentication: ' + message, 'daybreak_auth_required')
         code = 'model_policy_block' if 'flagged for possible cybersecurity risk' in message.lower() else 'model_error'
         return AuditFailure('Codex model service: ' + message, code)
     for line in output.splitlines():
@@ -324,6 +327,11 @@ def bounded_process(command, *, cwd=None, env=None, input_data=None, seconds=60,
                             break
             if stopped:
                 break
+        while not stopped and process.poll() is None:
+            if time.monotonic() >= deadline:
+                stopped = 'wall_clock_limit'
+                break
+            time.sleep(min(0.05, max(0, deadline - time.monotonic())))
     finally:
         if stopped or process.poll() is None:
             try:
@@ -480,13 +488,14 @@ def assignments(path):
     directory = path / 'control' / 'agents'
     if not directory.exists():
         return {}
-    return {entry.name: json.loads(read_regular(entry, 'assignment.json')) for entry in directory.iterdir() if entry.is_dir()}
+    return {entry.name: json.loads(read_regular(entry, 'assignment.json')) for entry in directory.iterdir()
+            if re.fullmatch(r'agent-[0-9a-f]{32}', entry.name) and entry.is_dir() and not entry.is_symlink()}
 
 
 def delegated_policy_failure(path):
     for agent_id, assignment in assignments(path).items():
-        if assignment.get('attempt', 0) == state(path).get('attempt', 0) and assignment.get('reason_code') == 'model_policy_block':
-            return AuditFailure('Delegated agent ' + agent_id + ': ' + assignment['reason'], 'model_policy_block')
+        if assignment.get('attempt', 0) == state(path).get('attempt', 0) and assignment.get('reason_code') in ('model_policy_block', 'daybreak_auth_required'):
+            return AuditFailure('Delegated agent ' + agent_id + ': ' + assignment['reason'], assignment['reason_code'])
     return None
 
 
@@ -582,13 +591,15 @@ def run_delegate(path, args):
     directory = path / 'control' / 'agents' / agent_id
     with job_lock(path):
         directory.parent.mkdir(exist_ok=True, mode=0o700)
-        if len(list(directory.parent.iterdir())) >= 64:
+        if len(assignments(path)) >= 64:
             raise ValueError('Worker capacity reached (64 delegated agents); record the run as incomplete')
-        directory.mkdir(mode=0o700)
-    assignment = {'agent_id': agent_id, 'purpose': purpose, 'fingerprints': fingerprints, 'task': task, 'attempt': state(path).get('attempt', 0), 'task_sha256': hashlib.sha256(task.encode()).hexdigest(),
-                  'record_verdict': record.get('verdict') if verifier else None,
-                  'record_sha256': record_hash(record) if verifier else None, 'status': 'running', 'started_at': time.time()}
-    atomic_json(directory / 'assignment.json', assignment)
+        staging = directory.parent / ('.' + agent_id)
+        staging.mkdir(mode=0o700)
+        assignment = {'agent_id': agent_id, 'purpose': purpose, 'fingerprints': fingerprints, 'task': task, 'attempt': state(path).get('attempt', 0), 'task_sha256': hashlib.sha256(task.encode()).hexdigest(),
+                      'record_verdict': record.get('verdict') if verifier else None,
+                      'record_sha256': record_hash(record) if verifier else None, 'status': 'running', 'started_at': time.time()}
+        atomic_json(staging / 'assignment.json', assignment)
+        staging.rename(directory)
     reply = directory / 'reply.txt'
     cli = codex_args(path, agent_id)
     cli[-1:-1] = ['--output-last-message', str(reply)]
@@ -923,7 +934,6 @@ def save_checkpoint(path, sealed=False):
         checkpoint = {'schema_version': 1, 'run_id': path.name, 'attempt': current.get('attempt', 0),
                       'saved_at': time.time(), 'sealed': sealed, 'config': checkpoint_config(current),
                       'worker_sha256': worker_hash, 'files': digests, 'progress': progress_summary(path)}
-        atomic_json(path / 'checkpoint.json', checkpoint)
         if sealed:
             evidence = {'assignments': assignments(path), 'source_reads': {},
                         'source_snapshot_sha256': json.loads(read_regular(path, 'manifest.json', 8 * 1024 * 1024)).get('snapshot_sha256')}
@@ -933,6 +943,7 @@ def save_checkpoint(path, sealed=False):
             if len(encoded) > 8 * 1024 * 1024:
                 raise RuntimeError('Checkpoint evidence exceeds 8 MiB; working files retained')
             atomic_bytes(path / 'audit-evidence.json', encoded)
+        atomic_json(path / 'checkpoint.json', checkpoint)
 
 
 def read_checkpoint(path, args):
@@ -1012,8 +1023,8 @@ def cleanup_stopped_run(path):
 
 
 def tool_call(path, name, args, role='coordinator'):
-    if role != 'coordinator' and name in ('write_report', 'delegate', 'delegate_batch'):
-        raise ValueError('Only the coordinator may write shared reports or delegate')
+    if role != 'coordinator' and name in ('write_report', 'delegate', 'delegate_batch', 'read_checkpoint'):
+        raise ValueError('Only the coordinator may write shared reports, delegate, or read checkpoints')
     if role != 'coordinator' and not re.fullmatch(r'agent-[0-9a-f]{32}', role):
         raise ValueError('Invalid agent identity')
     if name in {tool[0] for tool in TOOLS}:
@@ -1097,7 +1108,7 @@ def mcp(path, role='coordinator'):
             elif method == 'tools/list':
                 required = {'delegate': ['task', 'purpose'], 'delegate_batch': ['tasks'], 'read_source': ['path'], 'read_skill': ['path'], 'sandbox_exec': ['command'], 'write_report': ['name', 'content'], 'read_report': ['name']}
                 result = {'tools': [{'name': name, 'description': description, 'inputSchema': {'type': 'object', 'properties': properties, 'required': required.get(name, []), 'additionalProperties': False}}
-                                    for name, description, properties in TOOLS if role == 'coordinator' or name not in ('delegate', 'delegate_batch', 'write_report')]}
+                                    for name, description, properties in TOOLS if role == 'coordinator' or name not in ('delegate', 'delegate_batch', 'write_report', 'read_checkpoint')]}
             elif method == 'tools/call':
                 try:
                     value = tool_call(path, message['params']['name'], message['params'].get('arguments', {}), role)
@@ -1214,24 +1225,30 @@ def runtime_check(path):
     return {'native_tools': 'restricted', 'skill_validators': 'available', 'bridge_tools': bridge_tools, 'versions': versions}
 
 
-def incomplete(path, reason):
-    metadata_path = path / 'reports' / 'run-metadata.json'
-    try:
-        metadata = json.loads(read_regular(path / 'reports', 'run-metadata.json'))
-    except (ValueError, OSError):
-        metadata = {'run_id': path.name}
-    if not isinstance(metadata, dict):
-        metadata = {'run_id': path.name}
-    if metadata.get('run_status') == 'incomplete' and metadata.get('incomplete_reason') and metadata['incomplete_reason'] != reason:
-        metadata.setdefault('coordinator_incomplete_reason', metadata['incomplete_reason'])
-    metadata.update(run_status='incomplete', incomplete_reason=reason)
-    atomic_json(metadata_path, metadata)
-    try:
-        previous = read_regular(path / 'reports', 'REPORT.md').decode('utf8')
-    except (ValueError, OSError):
-        previous = ''
-    atomic_bytes(path / 'reports' / 'REPORT.md', ('# Incomplete audit\n\n' + reason + '\n\n' + previous[:MAX_REPORT-4096]).encode()[:MAX_REPORT])
-    update(path, status='incomplete', reason=reason, finished_at=time.time())
+def incomplete(path, reason, *, expected=None, final_status='incomplete'):
+    with job_lock(path):
+        current = state(path)
+        if expected is not None and any(current.get(key) != expected.get(key) for key in ('attempt', 'status', 'pid', 'queued_at')):
+            return False
+        metadata_path = path / 'reports' / 'run-metadata.json'
+        try:
+            metadata = json.loads(read_regular(path / 'reports', 'run-metadata.json'))
+        except (ValueError, OSError):
+            metadata = {'run_id': path.name}
+        if not isinstance(metadata, dict):
+            metadata = {'run_id': path.name}
+        if metadata.get('run_status') == 'incomplete' and metadata.get('incomplete_reason') and metadata['incomplete_reason'] != reason:
+            metadata.setdefault('coordinator_incomplete_reason', metadata['incomplete_reason'])
+        metadata.update(run_status='incomplete', incomplete_reason=reason)
+        atomic_json(metadata_path, metadata)
+        try:
+            previous = read_regular(path / 'reports', 'REPORT.md').decode('utf8')
+        except (ValueError, OSError):
+            previous = ''
+        atomic_bytes(path / 'reports' / 'REPORT.md', ('# Incomplete audit\n\n' + reason + '\n\n' + previous[:MAX_REPORT-4096]).encode()[:MAX_REPORT])
+        current.update(status=final_status, reason=reason, finished_at=time.time(), updated_at=time.time())
+        atomic_json(path / 'job.json', current)
+        return True
 
 
 def audit_job(path):
@@ -1381,7 +1398,8 @@ def prepare_resume(path, request):
         if json.loads(read_regular(path, 'runtime-lock.json')) != validate_runtime_lock(request.get('runtime_lock')):
             raise ValueError('Runtime pins changed; use the original compatible configuration or start a new run')
         verify_source(path)
-        blocked = current.get('reason_code') == 'model_policy_block' or delegated_policy_failure(path)
+        delegated_failure = delegated_policy_failure(path)
+        blocked = current.get('reason_code') == 'model_policy_block' or (delegated_failure is not None and delegated_failure.code == 'model_policy_block')
         if blocked and request.get('policy_access_resolved') is not True:
             raise ValueError('Provider policy access must be resolved first; then explicitly use --policy-access-resolved. No automatic retry is performed')
         timeout = request.get('timeout_seconds', current['timeout_seconds'])
@@ -1447,6 +1465,7 @@ def rpc(request):
         return upload(request)
     path = run_path(request['run_id'])
     if action == 'resume':
+        cleanup_stopped_run(path)
         prepare_resume(path, request)
         # Reset failed transient units before reusing the run's service name.
         bounded_process(['/usr/bin/systemctl', '--user', 'reset-failed', unit_name(path)], env=systemd_env(), seconds=10)
@@ -1484,22 +1503,17 @@ def rpc(request):
         if current['status'] in ('queued', 'running', 'validating', 'cancelling') and current.get('unit'):
             unit = service_state(current['unit'])
             if unit.get('ActiveState') not in ('active', 'activating', 'deactivating', 'reloading'):
-                # Recheck under the state lock so a racing successful finish wins.
-                with job_lock(path):
-                    latest = state(path)
-                if latest['status'] in ('queued', 'running', 'validating', 'cancelling'):
-                    incomplete(path, 'Worker service exited: ' + unit.get('Result', 'unit missing') + '; status ' + unit.get('ExecMainStatus', 'unknown'))
-                    if latest.get('cancel_requested'):
-                        update(path, status='cancelled')
+                incomplete(path, 'Worker service exited: ' + unit.get('Result', 'unit missing') + '; status ' + unit.get('ExecMainStatus', 'unknown'),
+                           expected=current, final_status='cancelled' if current.get('cancel_requested') else 'incomplete')
         elif current['status'] == 'queued' and time.time() - current.get('queued_at', current.get('updated_at', current['created_at'])) > 30:
-            incomplete(path, 'Worker never started; missing service record')
+            incomplete(path, 'Worker never started; missing service record', expected=current)
         elif current['status'] in ('running', 'validating') and current.get('pid'):
             try:
                 command = Path('/proc/' + str(current['pid']) + '/cmdline').read_bytes().split(b'\0')
                 if b'--job' not in command or str(path).encode() not in command:
                     raise ProcessLookupError()
             except (ProcessLookupError, FileNotFoundError):
-                incomplete(path, 'Worker exited unexpectedly')
+                incomplete(path, 'Worker exited unexpectedly', expected=current)
         cleanup_stopped_run(path)
         return {**state(path), 'progress': progress_summary(path)}
     if action == 'cancel':
@@ -1541,17 +1555,20 @@ def rpc(request):
         if current['status'] not in ('completed', 'incomplete', 'cancelled'):
             raise ValueError('Results are not ready; use status')
         cleanup_stopped_run(path)
-        current = state(path)
-        names = [*REPORTS, 'job.json', 'manifest.json', 'runtime-lock.json', 'audit-evidence.json', 'validation.json', 'events.jsonl', 'checks.jsonl', 'checkpoint.json']
-        result = []
-        for name in names:
-            root = path / 'reports' if name in REPORTS else path
-            try:
-                data = read_regular(root, name, 8 * 1024 * 1024)
-            except FileNotFoundError:
-                continue
-            result.append({'name': name, 'data': base64.b64encode(data).decode(), 'sha256': hashlib.sha256(data).hexdigest()})
-        return {'job': current, 'files': result}
+        with job_lock(path):
+            current = state(path)
+            if current['status'] not in ('completed', 'incomplete', 'cancelled'):
+                raise ValueError('Run changed while fetching; use status')
+            names = [*REPORTS, 'job.json', 'manifest.json', 'runtime-lock.json', 'audit-evidence.json', 'validation.json', 'events.jsonl', 'checks.jsonl', 'checkpoint.json']
+            result = []
+            for name in names:
+                root = path / 'reports' if name in REPORTS else path
+                try:
+                    data = read_regular(root, name, 8 * 1024 * 1024)
+                except FileNotFoundError:
+                    continue
+                result.append({'name': name, 'data': base64.b64encode(data).decode(), 'sha256': hashlib.sha256(data).hexdigest()})
+            return {'job': current, 'files': result}
     if action == 'logs':
         try:
             return {'log': read_regular(path, 'events.jsonl', 8 * 1024 * 1024).decode('utf8')[-20000:]}

@@ -16,6 +16,79 @@ spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
+    def test_daybreak_hardware_auth_failure_stops_delegation_but_allows_explicit_resume_after_login(self):
+        path, request = self.upload()
+        message = 'You are approved for Daybreak Blue, but this session was not authenticated with one of your authorized hardware keys. Please re-authenticate with your hardware key.'
+        event = json.dumps({'type': 'error', 'message': message})
+        failure = worker.model_failure({'exit_code': 1, 'output': event, 'blocker': None})
+        self.assertEqual(failure.code, 'daybreak_auth_required')
+        agent = self.add_agent(path, 'hunter', 1)
+        assignment = worker.assignments(path)[agent]
+        assignment.update(status='failed', reason=str(failure), reason_code=failure.code)
+        worker.atomic_json(path / 'control' / 'agents' / agent / 'assignment.json', assignment)
+        with self.assertRaises(worker.AuditFailure):
+            worker.tool_call(path, 'delegate', {'purpose': 'hunter', 'task': 'must not execute'})
+        worker.incomplete(path, str(failure)); worker.update(path, reason_code=failure.code)
+        worker.finalize_stopped_run(path)
+        worker.prepare_resume(path, {'runtime_lock': request['runtime_lock']})
+        self.assertIsNone(worker.delegated_policy_failure(path))
+
+    def test_stale_service_recovery_cannot_overwrite_completion(self):
+        path, _ = self.upload()
+        worker.update(path, status='running', pid=123)
+        observed = worker.state(path)
+        worker.update(path, status='completed')
+        worker.atomic_json(path / 'reports' / 'run-metadata.json', {'run_status': 'complete'})
+        self.assertFalse(worker.incomplete(path, 'stale service observation', expected=observed))
+        self.assertEqual(worker.state(path)['status'], 'completed')
+        self.assertEqual(json.loads(worker.read_regular(path / 'reports', 'run-metadata.json'))['run_status'], 'complete')
+
+    def test_unpublished_agent_is_not_visible_to_status(self):
+        path, _ = self.upload()
+        parent = path / 'control' / 'agents'; parent.mkdir()
+        (parent / ('.agent-' + 'a' * 32)).mkdir()
+        self.assertEqual(worker.assignments(path), {})
+        self.assertEqual(worker.progress_summary(path)['agents']['running'], 0)
+
+    def test_checkpoint_seal_retries_failed_evidence_export(self):
+        path, _ = self.upload(); worker.incomplete(path, 'fixture failure')
+        original = worker.atomic_bytes
+        def fail_evidence(target, data):
+            if target.name == 'audit-evidence.json': raise OSError('fixture disk error')
+            return original(target, data)
+        with patch.object(worker, 'atomic_bytes', side_effect=fail_evidence):
+            with self.assertRaises(OSError): worker.save_checkpoint(path, sealed=True)
+        self.assertFalse((path / 'checkpoint.json').exists())
+        worker.finalize_stopped_run(path)
+        self.assertTrue(json.loads(worker.read_regular(path, 'checkpoint.json'))['sealed'])
+        self.assertTrue((path / 'audit-evidence.json').exists())
+
+    def test_delegated_agents_cannot_read_prior_agent_replies(self):
+        path, _ = self.upload()
+        with self.assertRaisesRegex(ValueError, 'coordinator'):
+            worker.tool_call(path, 'read_checkpoint', {}, role='agent-' + 'a' * 32)
+
+    def test_process_can_finish_after_closing_output_but_still_has_a_deadline(self):
+        script = 'import os,time;os.close(1);os.close(2);time.sleep(0.2)'
+        result = worker.bounded_process([sys.executable, '-c', script], seconds=2)
+        self.assertEqual(result['exit_code'], 0)
+        self.assertIsNone(result['blocker'])
+        result = worker.bounded_process([sys.executable, '-c', script], seconds=0.05)
+        self.assertEqual(result['blocker'], 'wall_clock_limit')
+
+    def test_source_text_cannot_masquerade_as_revoked_auth(self):
+        events = '\n'.join([json.dumps({'type': 'item.completed', 'item': {'type': 'mcp_tool_call', 'result': 'token_revoked; refresh token was revoked'}}),
+                            json.dumps({'type': 'error', 'message': 'Quota exceeded'})])
+        failure = worker.model_failure({'exit_code': 1, 'output': events, 'blocker': None})
+        self.assertEqual(failure.code, 'model_error')
+        self.assertIn('Quota exceeded', str(failure))
+
+    def test_fetch_rejects_a_run_that_resumed_during_finalization(self):
+        path, _ = self.upload(); worker.incomplete(path, 'fixture failure')
+        with patch.object(worker, 'cleanup_stopped_run', side_effect=lambda p: worker.update(p, status='uploaded', attempt=1)):
+            with self.assertRaisesRegex(ValueError, 'changed while fetching'):
+                worker.rpc({'action': 'fetch', 'run_id': path.name})
+
     def test_daybreak_is_explicit_for_coordinator_and_delegated_agents(self):
         path, _ = self.upload()
         for role in ('coordinator', 'agent-' + 'a' * 32):

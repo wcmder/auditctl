@@ -8,6 +8,8 @@ See [audit-flow.md](audit-flow.md) for the step-by-step CLI, VM, job, Cloudflare
 
 See [roadmap.md](roadmap.md) for the planned private LLM integration with the dedicated chat in `vsc_genai`.
 
+Read [structure.md](structure.md) before changing workspace architecture, security boundaries, job lifecycle, or recovery behavior. It defines component ownership and maintenance rules.
+
 ## Install the command
 
 From the project directory, run once:
@@ -341,6 +343,14 @@ Bootstrap checks Linux, non-root execution, and prerequisites; creates private p
 ```bash
 npm test
 ```
+
+To run the regression suite inside an isolated VM sandbox, with no external network or mounted credentials:
+
+```bash
+npm run test:sandbox -- --host audit-vm
+```
+
+The sandbox uses a disposable source copy and bounded scratch storage, with explicit CPU, memory, process, file-size, and time limits. It makes no model requests and removes its temporary source copy afterward.
 
 Explicit VM integration checks use trusted sleep/failure fixtures, verify aggregate limits and cancellation/recovery, remove their test runs, and make no model requests:
 
