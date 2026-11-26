@@ -34,7 +34,7 @@ JOB_TASKS = 256
 
 def resource_settings(values):
     memory = values.get('memory_mib', 4096)
-    concurrent = values.get('max_concurrent_agents', 3)
+    concurrent = values.get('max_concurrent_agents', 4)
     if type(memory) is not int or not 512 <= memory <= 65536:
         raise ValueError('memory_mib must be an integer between 512 and 65536')
     if type(concurrent) is not int or not 1 <= concurrent <= 8:

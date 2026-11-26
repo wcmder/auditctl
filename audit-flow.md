@@ -2,13 +2,6 @@
 
 This document follows one audit from your Mac to the VM, through the Cloudflare skill and Codex agents, and back to downloaded reports. It describes the current implementation; see [README.md](README.md) for installation and command options.
 
-Example:
-
-```bash
-auditctl preview ../sdn/versa
-auditctl run ../sdn/versa --host audit-vm --profile standard
-```
-
 ## 1. Understand the components
 
 | Component | Location | Responsibility |
@@ -78,40 +71,15 @@ MCP is the tool-call bridge, not another audit engine. It exposes `list_files`, 
 
 ## 2. Prepare the VM once
 
-The setup sequence is:
+Provisioning begins with two identities: an administrator used to prepare the VM, and the unprivileged auditor account used for audits. Local host settings associate each identity with its hostname and authentication method. Their SSH credentials are stored in the Mac's Keychain.
 
-1. Generate the local auditor SSH key pair.
-2. Configure `audit-admin` and `audit-vm` in `hosts.json`.
-3. Store the admin SSH credential in local Keychain.
-4. Run `remote provision` through the administrator account. It creates `auditor`, authorizes the public key, installs prerequisites, and enables persistent user services.
-5. Store the auditor private key in local Keychain and check auditor login.
-6. Run `remote bootstrap` as `auditor`. It installs pinned Codex and the pinned Cloudflare skill using the pinned Skills CLI.
-7. Run `remote codex login` to authenticate the model runtime.
-8. Run `remote doctor` to verify isolation, aggregate limits, authentication, runtime versions, skill content, and the worker tool bridge.
+The administrator creates the auditor account, authorizes its SSH public key, installs the required operating-system and sandbox tools, and enables persistent user services. The auditor account then receives the pinned Node.js, Codex, and Cloudflare skill installation. The installed skill files are checked against the expected content digest.
 
-```bash
-auditctl credentials set --host audit-admin
-auditctl remote provision --host audit-admin --public-key-file .auditctl/keys/auditor.pub
-auditctl credentials set --host audit-vm --key-file .auditctl/keys/auditor
-auditctl remote bootstrap --host audit-vm
-auditctl remote codex login --host audit-vm
-auditctl remote doctor --host audit-vm
-```
-
-For an existing VM that needs persistent user-service setup only:
-
-```bash
-auditctl remote prepare-worker --host audit-admin
-```
+Codex authentication is established separately under the auditor account on the VM. A readiness check confirms sandbox isolation, aggregate resource enforcement, runtime versions, skill integrity, model login status, and the MCP bridge. These checks establish local readiness; a stored login alone does not prove that a later model request will be authorized or that the selected model supports the account's Daybreak access.
 
 The SSH credential in your Mac's Keychain and Codex authentication on the VM are separate. Bootstrap and doctor do not make an audit model request. Exact versions and the skill content digest live in [runtime-lock.json](runtime-lock.json).
 
 ## 3. Preview selects local files
-
-```bash
-auditctl preview ../sdn/versa
-auditctl preview ../sdn/versa --details
-```
 
 The CLI invokes the local snapshot helper, which:
 
@@ -123,19 +91,15 @@ The CLI invokes the local snapshot helper, which:
 6. Rejects symlinks, hard links, special files, and submodules.
 7. Reads files safely, checks size limits, and computes their hashes.
 
-The default output is a file-count and size summary. `--details` lists paths; `--json` returns the manifest. Preview does not connect to the VM, upload files, or call a model.
+The default output is a file-count and size summary. Detailed output can include selected paths or the full manifest. Preview does not connect to the VM, upload files, or call a model.
 
 Preview and run use the same selection helper. A run takes a fresh snapshot, so files changed between preview and run can change the run's manifest.
 
 ## 4. Run creates an immutable upload snapshot
 
-```bash
-auditctl run ../sdn/versa --host audit-vm --profile standard
-```
-
 The local CLI:
 
-1. Validates the profile, timeout, and workspace limit.
+1. Validates the profile, timeout, memory, concurrency, and workspace limits, and records the selected model.
 2. Reads selected current file contents, including uncommitted changes.
 3. Builds a manifest containing relative paths, sizes, SHA-256 hashes, source commit, dirty state, exclusions, and a snapshot digest.
 4. Assigns a unique ID such as `run-7f362c718ad94fd49f3ab1338d6a9723`.
@@ -184,6 +148,8 @@ An invalid upload is rejected and its partially created run directory is removed
         ├── worker.log
         ├── events.jsonl
         ├── checks.jsonl
+        ├── checkpoint.json           # Saved progress and evidence hashes
+        ├── attempts/                 # Previous attempts archived before resume
         ├── validation.json
         └── audit-evidence.json
 ```
@@ -204,7 +170,7 @@ The service contains the coordinator, delegated agents, MCP processes, and targe
 
 | Resource | Limit |
 | --- | --- |
-| Memory | 4 GiB for the entire job by default; configurable with `--memory-mib` |
+| Memory | 4 GiB for the entire job by default; configurable per run |
 | Swap | Zero |
 | Tasks | 256 for the entire job |
 | CPU | 100% quota, equivalent to one CPU |
@@ -213,11 +179,7 @@ The service contains the coordinator, delegated agents, MCP processes, and targe
 
 The worker checks the kernel cgroup values before permitting target execution. Lingering keeps the auditor user manager available after SSH disconnects.
 
-A failed start is rolled back to a retryable uploaded snapshot when the service is confirmed stopped:
-
-```bash
-auditctl start <run-id> --host audit-vm
-```
+A failed start is rolled back to a retryable uploaded snapshot when the service is confirmed stopped. A later startup attempt reuses that verified upload.
 
 If stopping an uncertain start cannot be confirmed, the job remains marked for cancellation rather than launching a second worker.
 
@@ -229,7 +191,7 @@ Inside the service, the worker:
 2. Verifies the source hashes again.
 3. Verifies sandbox controls and the pinned Codex, Node.js, and skill content.
 4. Checks Codex's native tool inventory and the worker's MCP handshake.
-5. Starts a noninteractive, ephemeral Codex coordinator with the audit prompt and selected profile.
+5. Starts a noninteractive, ephemeral Codex coordinator with the audit prompt, selected profile and model, and explicit Daybreak enablement. Account and model access remain subject to provider checks.
 
 Audit runs disable native shell execution, native collaboration, user configuration, hooks, plugins, apps, browser/computer use, and image tools. Codex uses a read-only sandbox policy for its remaining native capabilities. Unexpected host tools or unsupported configuration stop the run.
 
@@ -268,11 +230,19 @@ The coordinator calls `delegate_batch` for independent assignments or `delegate`
 | `candidate_verifier` | Independently challenge one proposed finding and its evidence. |
 | `record_verifier` | Independently verify the exact saved final record. Standard/deep require a verifier distinct from candidate verification. |
 
+Reconnaissance agents establish the repository's architecture, entry points, authority boundaries, and available test environment. Their results give the coordinator a source-grounded basis for the coverage ledger and focused investigations. Four baseline assignments are required, but they cover different questions rather than repeating the same review.
+
+Hunters investigate specific coverage units. A hunter follows lower-trust input through transformations and authorization checks to a sensitive operation, checks whether the claimed boundary can actually be crossed, and returns a candidate with source references or records the evidence and unresolved gaps. When needed and supported by the environment, the hunter requests a bounded sandbox check. A hunter's suspicion does not become a confirmed finding by itself.
+
+Critics examine whether the audit has covered the relevant source surfaces and supported its coverage claims. They look for missing entry points, unreviewed sibling operations, lifecycle paths, and assumptions that earlier assignments did not establish. A critic can cause the coordinator to reopen coverage units or assign another hunting wave. Criticism can therefore extend the audit even after every report file has been created.
+
+Candidate verifiers independently challenge proposed findings and their evidence. Final record verifiers review the exact saved version of a finding, including its verdict and source claims. These checks separate discovering a possible issue from approving what the final report says about it. The coordinator reconciles returned evidence and makes the shared report changes; delegated agents do not directly edit those reports.
+
 Delegated agents receive their focused task and the restricted worker tools. They cannot write shared reports or delegate further. Native Codex collaboration is disabled; delegation is implemented by auditctl's worker.
 
-Each delegated session is bounded to 600 seconds or the remaining run time, whichever is shorter. The worker permits up to 64 delegated assignments in total. `delegate_batch` runs up to three independent agents concurrently by default and returns their results together in input order. Process-held file locks enforce the shared slot limit across delegated processes. The MCP call waits for the batch, while each agent has its own MCP bridge for source reads and checks. The coordinator remains separate from these delegated slots.
+Each delegated session is bounded to 600 seconds or the remaining run time, whichever is shorter. The worker permits up to 64 delegated assignments in total. `delegate_batch` runs up to four independent agents concurrently by default and returns their results together in input order. Process-held file locks enforce the shared slot limit across delegated processes. The MCP call waits for the batch, while each agent has its own MCP bridge for source reads and checks. The coordinator remains separate from these delegated slots.
 
-Use `--max-concurrent-agents N` (1–8, default 3) and `--memory-mib N` (512–65536, default 4096) on `auditctl run` to change the limits. Setting concurrency to 1 makes delegation sequential. Independent recon, hunting, or review tasks can share a batch; verification stages that depend on earlier records remain ordered. All concurrent work shares the job's memory, CPU, and task limits; concurrency does not increase those limits. Settings are stored with the run and do not alter already-running jobs.
+Each run records its configured concurrency limit (1–8 delegated agents, default 4) and whole-job memory limit (512–65536 MiB, default 4096). Setting concurrency to 1 makes delegation sequential. Independent recon, hunting, or review tasks can share a batch; verification stages that depend on earlier records remain ordered. All concurrent work shares the job's memory, CPU, and task limits; concurrency does not increase those limits. Settings are stored with the run and do not alter already-running jobs.
 
 For verifier assignments, the coordinator supplies one fingerprint and the proposed finding JSON. The worker computes its hash and requires a structured reply tied to that hash and fingerprint. It records the verifier's actual source reads. Changing a final record requires approval of the changed hash; a prior approval does not silently cover edited claims.
 
@@ -349,7 +319,7 @@ A run status and a finding verdict describe different things:
 
 ## 13. The local CLI polls and downloads results
 
-By default, the Mac polls status approximately every 10 seconds. The VM job runs independently of each SSH connection.
+By default, the Mac polls status approximately every 10 seconds and displays progress approximately every 30 seconds. Progress includes elapsed time, running and completed assignments, failed assignments, distinct source files read, report files written, and the most recent tool activity. These are activity counters, not a completion percentage: a read may cover only part of a file, and a written report may still be a draft. A quiet interval can mean the model is reasoning or waiting for a response. The VM job runs independently of each SSH connection.
 
 When the run becomes `completed`, `incomplete`, or `cancelled`, the CLI requests the result bundle. The worker returns allowlisted report/diagnostic files with SHA-256 hashes. The local CLI verifies filenames, hashes, sizes, run identity, and completion validation before writing a new result directory:
 
@@ -359,25 +329,15 @@ audit-results/<run-id>/
 
 Downloads reject symlinked output directories and refuse to overwrite existing directories. Private controller directories and the complete uploaded source are not included in the normal result bundle.
 
-Useful commands:
-
-```bash
-auditctl run ../sdn/versa --host audit-vm --profile standard --detach
-auditctl status <run-id> --host audit-vm
-auditctl logs <run-id> --host audit-vm
-auditctl fetch <run-id> --host audit-vm --output /absolute/path/to/new-results
-auditctl cancel <run-id> --host audit-vm
-```
-
 Event logs are normally saved after the coordinator session ends; early cancellation or abrupt worker termination may leave no event file. They retain a bounded tail and indicate truncation in job metadata. Read receipts and assignment evidence are recorded separately. Remote result archives remain on the VM until explicitly removed; automatic expiration and reconciliation between different run IDs are not implemented.
 
 ### Resume from a checkpoint
 
-`auditctl resume <run-id> --host audit-vm --timeout 7200` explicitly continues a retained incomplete or cancelled run. The worker requires the old service to have stopped and verifies the sealed checkpoint's source, report and assignment file hashes, original worker, runtime pins, and immutable configuration. The timeout can change and starts a fresh budget for the new attempt; model, profile, memory, and concurrency stay fixed.
+An explicit resume request continues a retained incomplete or cancelled run. The worker requires the old service to have stopped and verifies the sealed checkpoint's source, report and assignment file hashes, original worker, runtime pins, and immutable configuration. The timeout can change and starts a fresh budget for the new attempt; model, profile, memory, and concurrency stay fixed.
 
 The worker archives the previous attempt under `attempts/attempt-N/` before preparing a new attempt under the same run ID. A fresh coordinator uses `read_checkpoint` to discover completed assignments, read their paged replies, and reuse valid evidence while finishing the remaining work. Existing reports are drafts until final validation passes again. This restores durable files and receipts, not an interrupted model conversation. Resumed downloads use `audit-results/<run-id>-attempt-N/`.
 
-Provider policy blocks require access to be resolved and the explicit `--policy-access-resolved` acknowledgement before a resume request is accepted; the flag grants no provider access. Old runs without checkpoints or with cleaned working files cannot resume. An already-running older worker retains its previous cleanup policy. See [README.md](README.md#resume-an-incomplete-audit) for commands and limits.
+Provider policy blocks require access to be resolved and an explicit acknowledgement before a resume request is accepted. That acknowledgement records the user's confirmation; it grants no provider access. Old runs without checkpoints or with cleaned working files cannot resume. An already-running older worker retains its previous cleanup policy. See [README.md](README.md#resume-an-incomplete-audit) for commands and limits.
 
 ## 14. Failures and cancellation
 
@@ -402,11 +362,11 @@ stateDiagram-v2
     validating --> cancelling: Cancel
     cancelling --> cancelled: Service stopped and report finalized
     completed --> [*]
-    incomplete --> [*]
-    cancelled --> [*]
+    incomplete --> uploaded: Explicit resume after checkpoint checks
+    cancelled --> uploaded: Explicit resume after checkpoint checks
 ```
 
-`start` retries an uploaded snapshot after a confirmed startup rollback. It does not resume an incomplete audit. After resolving a provider or audit failure, create a new run.
+A startup retry reuses an uploaded snapshot after a confirmed startup rollback. Checkpoint resume instead continues a stopped incomplete or cancelled audit as a new attempt under the same run ID. When the required checkpoint or working files are unavailable, continuing requires a new run and upload.
 
 ## Sequence overview
 
@@ -424,14 +384,14 @@ sequenceDiagram
     participant Sandbox as Bubblewrap check
     participant Model as Model provider
 
-    User->>CLI: run workspace --host audit-vm
+    User->>CLI: Request an audit of the selected workspace
     CLI->>CLI: Apply ignore rules, snapshot, hash, assign run ID
     CLI->>Keychain: Retrieve SSH credential
     Keychain-->>CLI: Credential for local authentication
     CLI->>Worker: Upload snapshot, manifest, options, runtime lock
     Worker->>Worker: Verify paths, sizes, hashes, sandbox controls
     Worker-->>CLI: uploaded
-    CLI->>Worker: start run
+    CLI->>Worker: Request background job startup
     Worker->>Systemd: Create limited persistent service
     Systemd->>Worker: Run background job
     Worker->>Coordinator: Start restricted Codex + audit prompt + MCP

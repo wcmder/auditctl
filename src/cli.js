@@ -33,7 +33,7 @@ const help = `auditctl — remote security audit setup
 
 Options: --hosts-file PATH (default: ./hosts.json), --model MODEL, --timeout SECONDS,
          --max-workspace-mib N (default: 64, maximum: 128),
-         --memory-mib N (default: 4096), --max-concurrent-agents N (default: 3),
+         --memory-mib N (default: 4096), --max-concurrent-agents N (default: 4),
          --profile quick|standard|deep, --output PATH, --details, --json, --help
 SSH-key hosts support unencrypted private keys in this release.
 Password hosts prompt securely when setting credentials.

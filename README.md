@@ -172,14 +172,14 @@ auditctl run /path/to/project --host audit-vm --profile quick --timeout 1800
 
 `--timeout` is the maximum coordinator execution time in seconds, between 60 and 14400; the default is 1800 (30 minutes). It is not a dollar or token budget. `--model MODEL` selects a Codex model; otherwise Codex chooses its default. Audits make model requests using the VM's authenticated account, and source contents read by the agent are sent to its model provider.
 
-Each new run defaults to **4096 MiB (4 GiB) total job memory** and **up to three concurrent delegated agents**, in addition to the coordinator. Override these per run:
+Each new run defaults to **4096 MiB (4 GiB) total job memory** and **up to four concurrent delegated agents**, in addition to the coordinator. Override these per run:
 
 ```bash
 auditctl run /path/to/project --host audit-vm --profile standard \
-  --model gpt-6-sol --memory-mib 4096 --max-concurrent-agents 3
+  --model gpt-6-sol --memory-mib 4096 --max-concurrent-agents 4
 ```
 
-`--memory-mib` accepts integers from 512 to 65536; `--max-concurrent-agents` accepts 1 to 8. Memory covers the entire job, not each agent. The coordinator uses `delegate_batch` to run independent assignments concurrently and `delegate` for individual tasks. Worker-held process locks enforce the concurrency ceiling; dependent review stages still wait for their inputs. Set concurrency to 1 for sequential delegation. More concurrency can overlap model requests but shares the job's CPU and memory limits. Settings are recorded in `job.json` and apply to new runs; existing jobs retain their settings.
+`--memory-mib` accepts integers from 512 to 65536; `--max-concurrent-agents` accepts 1 to 8 (default: 4). Memory covers the entire job, not each agent. The coordinator uses `delegate_batch` to run independent assignments concurrently and `delegate` for individual tasks. Worker-held process locks enforce the concurrency ceiling; dependent review stages still wait for their inputs. Set concurrency to 1 for sequential delegation. More concurrency can overlap model requests but shares the job's CPU and memory limits. Settings are recorded in `job.json` and apply to new runs; existing jobs retain their settings.
 
 The CLI creates one in-memory snapshot, hashes every file, uploads it over SSH into a fresh run directory, and verifies it on the VM. Local edits after snapshot creation do not change that upload. The trusted worker is uploaded automatically. Worker code updates take effect on new runs. If `runtime-lock.json` changes, rerun bootstrap (and provisioning when the Node version changes) to install the newly pinned tools.
 

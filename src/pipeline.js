@@ -11,7 +11,7 @@ const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
 export const validRunId = id => /^run-[0-9a-f]{32}$/.test(id);
 export function resourceOptions(options = {}) {
   const memoryMib = Number(options.memoryMib ?? 4096);
-  const maxConcurrentAgents = Number(options.maxConcurrentAgents ?? 3);
+  const maxConcurrentAgents = Number(options.maxConcurrentAgents ?? 4);
   if (!Number.isInteger(memoryMib) || memoryMib < 512 || memoryMib > 65536) throw new Error('--memory-mib must be an integer between 512 and 65536');
   if (!Number.isInteger(maxConcurrentAgents) || maxConcurrentAgents < 1 || maxConcurrentAgents > 8) throw new Error('--max-concurrent-agents must be an integer between 1 and 8');
   return { memory_mib: memoryMib, max_concurrent_agents: maxConcurrentAgents };

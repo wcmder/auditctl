@@ -53,7 +53,7 @@ exec(''' + repr(original_worker) + ''',ns)
 p=pathlib.Path(sys.argv[2]); ns['ensure_job_limits'](p)
 runner=p/'control'/'fixed-delegate.py'; runner.write_text(''' + repr(delegate_runner) + ''')
 ns['update'](p,worker=str(runner))
-results=ns['delegate_batch'](p,{'tasks':[{'purpose':'recon','task':'fixed integration fixture'}]*3})['results']
+results=ns['delegate_batch'](p,{'tasks':[{'purpose':'recon','task':'fixed integration fixture'}]*4})['results']
 intervals=[json.loads(r['response']) for r in results]
 assert max(r['start'] for r in intervals)<min(r['end'] for r in intervals), intervals
 (p/'parallel-result.json').write_text(json.dumps({'agents':len(results),'kernel':ns['cgroup_values']()}))
@@ -66,7 +66,7 @@ ns['update'](p,status='completed')
             time.sleep(0.1)
         assert worker.state(parallel).get('cleanup', {}).get('completed_at'), worker.state(parallel)
         parallel_result = json.loads((parallel / 'parallel-result.json').read_text())
-        assert parallel_result['agents'] == 3
+        assert parallel_result['agents'] == 4
         worker.check_cgroup_values(parallel_result['kernel'])
 
         completed = fixture('''import json,os,pathlib,sys

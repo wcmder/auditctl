@@ -103,7 +103,7 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue((path / 'attempts' / 'attempt-0' / 'reports' / 'REPORT.md').exists())
 
     def test_resource_settings_and_legacy_memory(self):
-        self.assertEqual(worker.resource_settings({}), {'memory_mib': 4096, 'max_concurrent_agents': 3})
+        self.assertEqual(worker.resource_settings({}), {'memory_mib': 4096, 'max_concurrent_agents': 4})
         for args in ({'memory_mib': 0}, {'memory_mib': True}, {'memory_mib': 65537}, {'max_concurrent_agents': 0}, {'max_concurrent_agents': 9}):
             with self.assertRaises(ValueError):
                 worker.resource_settings(args)
@@ -128,7 +128,7 @@ with w.agent_slot(p):
  w.atomic_json(r.parent/(r.name+'.result'),{'start':start,'end':time.monotonic()})
 ''')
         worker.update(path, worker=str(runner))
-        tasks = [{'purpose': 'recon', 'task': 'fixed test fixture'}] * 3
+        tasks = [{'purpose': 'recon', 'task': 'fixed test fixture'}] * 4
         results = worker.delegate_batch(path, {'tasks': tasks})['results']
         self.assertLess(max(r['start'] for r in results), min(r['end'] for r in results))
         with self.assertRaises(ValueError):
