@@ -18,6 +18,7 @@ spec.loader.exec_module(worker)
 class WorkerTests(unittest.TestCase):
     def test_standard_continues_past_two_waves_and_reuses_existing_evidence(self):
         path, _ = self.upload(); self.fixture_reports(path)
+        worker.update(path, events_truncated=True)
         base = json.loads(worker.read_regular(path / 'reports', 'coverage-ledger.json'))[0]
         calls = []
         def fake_process(command, **kwargs):
@@ -34,6 +35,7 @@ class WorkerTests(unittest.TestCase):
         with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'), patch.object(worker, 'bounded_process', side_effect=fake_process), patch.object(worker, 'skill_root', return_value=self.root):
             worker.audit_job(path)
         self.assertEqual(worker.state(path)['status'], 'completed')
+        self.assertFalse(worker.state(path)['events_truncated'])
         self.assertEqual(len(calls), 3)
         self.assertIn('read_checkpoint', calls[1])
         self.assertIn('worker is continuing', calls[1])

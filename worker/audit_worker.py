@@ -513,7 +513,7 @@ def agent_slot(path):
                 os.close(fd)
                 continue
             try:
-                blocked = delegated_policy_failure(path)
+                blocked = blocking_agent_failure(path)
                 if blocked:
                     raise blocked
                 yield
@@ -1081,7 +1081,7 @@ def tool_call(path, name, args, role='coordinator'):
     if name in {tool[0] for tool in TOOLS}:
         atomic_json(path / 'control' / ('activity-' + role + '.json'), {'tool': name, 'role': role, 'at': time.time()})
     if name in ('delegate', 'delegate_batch', 'read_source', 'sandbox_exec'):
-        blocked = delegated_policy_failure(path)
+        blocked = blocking_agent_failure(path)
         if blocked:
             raise blocked
     if name == 'delegate_batch':
@@ -1219,6 +1219,7 @@ Do not fetch dependencies, probe services, request credentials, use browsers, re
 Sandbox stdout is the only retained check evidence; do not retain or promote sandbox files. Record exact command, input, limits and minimal result.
 If a check cannot fit these controls, mark its source-grounded lead needs_validation without severity.
 Concurrency limit: ''' + str(job.get('max_concurrent_agents', 1)) + ''' delegated agents. Batch independent recon, hunters, critics, or verifiers up to this limit. Do not batch dependent verification stages.
+Attempt execution budget: ''' + str(job['timeout_seconds']) + ''' seconds shared by all coordinator passes. The worker enforces the actual deadline; do not invent a shorter budget.
 Run ID: ''' + path.name + '''. Profile: ''' + job['profile'] + '''. Source commit, dirty status, snapshot digest and exact file hashes are supplied by list_files.
 ''' + ('Reuse the retained ledger from this run; disclose earlier attempt failures and the excluded-file coverage gap.' if job.get('attempt', 0) else 'There are no prior ledgers in this run; explicitly disclose this and the excluded-file coverage gap.') + '''
 The hard worker capacity is 64 delegated assignments across all attempts; there is no additional user agent-count budget. A wall-clock timeout may terminate this run; write metadata and coverage progressively.
@@ -1305,7 +1306,7 @@ def audit_job(path):
             current = state(path)
             if current.get('cancel_requested') or current['status'] not in ('queued', 'uploaded'):
                 return
-            current.update(status='running', pid=os.getpid(), started_at=time.time(), updated_at=time.time(), coordinator_pass=0, continuation=None)
+            current.update(status='running', pid=os.getpid(), started_at=time.time(), updated_at=time.time(), coordinator_pass=0, continuation=None, events_truncated=False)
             atomic_json(path / 'job.json', current)
         ensure_job_limits(path)
         verify_source(path)

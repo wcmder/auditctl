@@ -2,12 +2,24 @@
 
 Review date: November 25, 2026. Baseline: [structure.md](structure.md), including the user-directed removal of independent source-file, sandbox descriptor/per-file write, shared-report, and download-size caps.
 
-**Result: no new confirmed code violation was identified against the reviewed baseline.** All executed checks passed. Some requirements remain source-reviewed or externally dependent, as detailed below; this is not an external regulatory certification, a guarantee of exhaustive vulnerability coverage, or proof of live Daybreak authorization.
+**Follow-up correction:** the original scan missed a workflow-enforcement gap exposed by a later audit: a standard coordinator deferred critic-discovered source work and stopped despite having time and agent capacity. The original no-new-violation conclusion below did not establish that behavior. Worker-enforced continuation and explicit regression coverage have now been added; see the follow-up section.
 
-## Reviewed revision and scope
+The original executed checks passed, but that result was not sufficient to establish complete workflow compliance. Some requirements remain source-reviewed or externally dependent; this is not an external regulatory certification, a guarantee of exhaustive vulnerability coverage, or proof of live Daybreak authorization.
+
+## Follow-up: critic-discovered work must continue
+
+- `structure.md` now explicitly requires worker-enforced continuation for standard/deep audits, rather than accepting a correct incomplete marker as justification for abandoning available work.
+- The worker derives a source-backed queue from planned, in-progress, candidate and deferred ledger units. It rejects completion while addressable work remains and starts a fresh coordinator pass with saved reports, replies and evidence.
+- All coordinator passes share one attempt deadline and assignment capacity. The worker reserves further review/verification capacity, retains pass events and reports continuation progress. There is no two-wave limit.
+- Quick does not gain extra hunter waves. Genuine external blockers, provider/authentication/transport/resource failures, cancellation, exhausted budgets and a corrective pass without recorded progress stop explicitly and retain their checkpoint.
+- Seven added regression cases cover three progressing passes with evidence reuse, false completion/no-progress, profile and external-blocker handling, provider stops, shared deadlines, insufficient reserves and quick's single-wave behavior.
+- A real VM service completed a three-pass fixed-response continuation fixture. No model requests were made; this is orchestration verification, not a successful live model audit.
+- The sandbox regression suite still passes all 36 Node test groups, including the expanded Python suite. Existing runs retain their old worker, so this correction applies to new workers rather than silently migrating old checkpoints.
+
+## Original reviewed revision and scope
 
 - Reviewed code commit: `e03b1faf90515b47afcb5ef33b29863473471156`.
-- The workspace was clean when checks began and remained at that revision through verification. This pass changes this report only; application code was not modified.
+- During the original scan the workspace was clean and remained at that revision through verification. The later continuation correction changes application code and is covered separately above; the inventory hash below identifies the original scan, not the revised worker.
 - Reviewed implementation/test inventory: **33 files** under the five code directories below, plus `package.json`, `runtime-lock.json`, `.gitignore`, host examples, and repository documentation.
 - Code inventory SHA-256: `61d76604671edc328c51644b9d900e339b90b2521166b40fdae180f49b1c0436`. Computed over sorted relative code paths, with each path and its file bytes separated by NUL bytes.
 - Private credentials, real host configuration, installed tools outside this repository, and retained user audit results were not treated as application source or copied into the regression sandbox.

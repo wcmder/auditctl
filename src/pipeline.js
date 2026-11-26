@@ -102,7 +102,7 @@ export function formatProgress(job, now = Date.now()) {
   const elapsed = Math.max(0, Math.floor(now / 1000 - (job.started_at ?? job.created_at)));
   const parts = [`Audit ${job.status} (${Math.floor(elapsed / 60)}m ${elapsed % 60}s elapsed)`];
   if (job.coordinator_pass > 1) parts.push(`coordinator pass ${job.coordinator_pass}`);
-  if (job.continuation?.pending_units) parts.push(`${job.continuation.pending_units} coverage units pending`);
+  if (job.continuation?.pending_units) parts.push(`${job.continuation.pending_units} coverage units queued for this pass`);
   const p = job.progress;
   if (p) {
     const a = p.agents;

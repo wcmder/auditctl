@@ -248,6 +248,16 @@ Each run records its configured concurrency limit (1–8 delegated agents, defau
 
 For verifier assignments, the coordinator supplies one fingerprint and the proposed finding JSON. The worker computes its hash and requires a structured reply tied to that hash and fingerprint. It records the verifier's actual source reads. Changing a final record requires approval of the changed hash; a prior approval does not silently cover edited claims.
 
+### Coverage continues after critic discoveries
+
+In standard/deep audits, a critic's accepted discoveries become another hunter wave followed by post-wave and final-clean review. Calling a critic “final” does not end this loop when it has identified new work. There is no fixed two-wave stopping point.
+
+After a coordinator exits successfully, the worker derives pending work from the ledger's planned, in-progress, candidate and deferred units whose starting paths exist in the uploaded snapshot. It saves this queue under `control/pending-coverage.json`. Candidate units require verification or reconciliation; they are not automatically sent back through their entire investigation. Blocked units and absent dependency paths remain distinct from addressable uploaded source.
+
+If pending work remains and time and required agent reserves are available, the worker starts a fresh coordinator pass with checkpoint access, current reports and the pending queue. Completed recon and unchanged verification receipts remain reusable. All passes share the same attempt deadline and assignment capacity. Pass events are retained and progress identifies continued coverage. Final validation rejects addressable deferred work even if the model claims completion.
+
+Provider, authentication, transport, cancellation and execution-resource failures do not trigger automatic continuation. A corrective pass that records no work or assignment progress ends explicitly as stalled. External blockers or exhausted budgets remain incomplete as appropriate. Quick audits retain their single-wave behavior. A correct incomplete declaration is therefore a report state, not sufficient justification for prematurely abandoning available work.
+
 ## 10. All target execution goes through the sandbox
 
 When an agent needs a local reproduction or fixture, it calls `sandbox_exec`. The worker checks that it is inside the limited job cgroup and starts a fresh Bubblewrap namespace.
@@ -354,6 +364,7 @@ stateDiagram-v2
     queued --> uploaded: Start failed and service stopped
     queued --> running: Worker begins
     running --> validating: Coordinator exits successfully
+    validating --> running: Addressable coverage remains and budget permits
     validating --> completed: All checks pass
     queued --> incomplete: Service fails or disappears
     running --> incomplete: Model, timeout, or worker failure

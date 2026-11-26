@@ -223,6 +223,10 @@ The pinned Cloudflare findings and coverage validators independently limit each 
 
 ### Choose an audit profile
 
+For standard/deep audits, the worker continues addressable coverage after a coordinator exits early. It derives pending work from the coverage ledger and uploaded snapshot, saves a worker-owned queue, and starts a fresh coordinator pass with the saved evidence. There is no two-wave limit. All passes share the original attempt timeout and assignment budget. Progress identifies the coordinator pass and pending unit count.
+
+Continuation stops for genuine external blockers, provider/authentication/transport or resource failures, cancellation, insufficient agent reserves, or a corrective pass with no recorded progress. It never silently marks unfinished work complete. Quick retains its single-wave policy. These changes apply to new workers; existing checkpoint resumes retain their original worker.
+
 `--profile` selects the Cloudflare skill's coverage and verification workflow. The worker passes the profile to the coordinator; it does not change the model, upload exclusions, sandbox permissions, or execution limits.
 
 | Profile | Coverage and search | Independent verification | Use when |
