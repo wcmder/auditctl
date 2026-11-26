@@ -4,7 +4,8 @@ import { mkdtemp, readFile, rm, access, realpath, symlink } from 'node:fs/promis
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { saveResults } from '../src/pipeline.js';
+import { saveResults, resultDirectory } from '../src/pipeline.js';
+import { resolve, dirname } from 'node:path';
 
 const pack = (name, content) => {
   const data = Buffer.from(content);
@@ -14,6 +15,21 @@ const fixture = () => {
   const job = { run_id: 'run-' + '1'.repeat(32), status: 'incomplete' };
   return { job, files: [pack('job.json', JSON.stringify(job)), pack('manifest.json', '{}'), pack('run-metadata.json', '{}'), pack('REPORT.md', '# Incomplete audit')] };
 };
+test('default result paths use safe project labels and preserve attempt/output isolation', () => {
+  const bundle = fixture();
+  const setProject = repo => { bundle.files[1] = pack('manifest.json', JSON.stringify({ repo })); };
+  setProject('iosxe');
+  assert.equal(resultDirectory(bundle), resolve('audit-results', `iosxe-${bundle.job.run_id}`));
+  bundle.job.attempt = 2;
+  assert.equal(resultDirectory(bundle), resolve('audit-results', `iosxe-${bundle.job.run_id}-attempt-2`));
+  for (const name of ['../../escape', '/tmp/project', '..', '', 'x'.repeat(1000)]) {
+    setProject(name);
+    assert.equal(dirname(resultDirectory(bundle)), resolve('audit-results'));
+  }
+  bundle.files[1] = pack('manifest.json', '{}');
+  assert.equal(resultDirectory(bundle), resolve('audit-results', `project-${bundle.job.run_id}-attempt-2`));
+  assert.equal(resultDirectory(bundle, 'custom-results'), resolve('custom-results'));
+});
 test('downloads accept files over 8 MiB and bundles over 56 MiB', async () => {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'auditctl-large-results-')));
   try {

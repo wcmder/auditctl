@@ -252,7 +252,7 @@ For verifier assignments, the coordinator supplies one fingerprint and the propo
 
 In standard/deep audits, a critic's accepted discoveries become another hunter wave followed by post-wave and final-clean review. Calling a critic “final” does not end this loop when it has identified new work. There is no fixed two-wave stopping point.
 
-After a coordinator exits successfully, the worker derives pending work from the ledger's planned, in-progress, candidate and deferred units whose starting paths exist in the uploaded snapshot. It saves this queue under `control/pending-coverage.json`. Candidate units require verification or reconciliation; they are not automatically sent back through their entire investigation. Blocked units and absent dependency paths remain distinct from addressable uploaded source.
+After a coordinator exits successfully, the worker derives pending work from the ledger's planned, in-progress, unresolved candidate and deferred units whose starting paths exist in the uploaded snapshot. It saves this queue under `control/pending-coverage.json`. The skill requires finding-bearing units to retain `candidate` status and their fingerprint links even after verification. Such units leave the pending queue when all linked final records have the profile's required independent verification, source-read receipts and approved final hashes. This includes final `needs_validation` records whose stated external blocker was verified; the blocker need not disappear. Missing or changed records remain pending. Candidate units are not automatically sent back through their entire investigation. Blocked units and absent dependency paths remain distinct from addressable uploaded source.
 
 If pending work remains and time and required agent reserves are available, the worker starts a fresh coordinator pass with checkpoint access, current reports and the pending queue. Completed recon and unchanged verification receipts remain reusable. All passes share the same attempt deadline and assignment capacity. Pass events are retained and progress identifies continued coverage. Final validation rejects addressable deferred work even if the model claims completion.
 
@@ -336,7 +336,7 @@ By default, the Mac polls status approximately every 10 seconds and displays pro
 When the run becomes `completed`, `incomplete`, or `cancelled`, the CLI requests the result bundle. The worker returns allowlisted report/diagnostic files with SHA-256 hashes. The local CLI verifies filenames, hashes, run identity, and completion validation before writing a new result directory:
 
 ```text
-audit-results/<run-id>/
+audit-results/<project-name>-<run-id>/
 ```
 
 Downloads have no auditctl per-file or total bundle size cap. The SSH fetch response is not subject to the ordinary command-output byte ceiling. Result transfer currently buffers JSON/base64 data in memory. Downloads reject symlinked output directories and refuse to overwrite existing directories. Private controller directories and the complete uploaded source are not included in the normal result bundle.
@@ -347,7 +347,7 @@ Event logs are normally saved after the coordinator session ends; early cancella
 
 An explicit resume request continues a retained incomplete or cancelled run. The worker requires the old service to have stopped and verifies the sealed checkpoint's source, report and assignment file hashes, original worker, runtime pins, and immutable configuration. The timeout can change and starts a fresh budget for the new attempt; model, profile, memory, and concurrency stay fixed.
 
-The worker archives the previous attempt under `attempts/attempt-N/` before preparing a new attempt under the same run ID. A fresh coordinator uses `read_checkpoint` to discover completed assignments, read their paged replies, and reuse valid evidence while finishing the remaining work. Existing reports are drafts until final validation passes again. This restores durable files and receipts, not an interrupted model conversation. Resumed downloads use `audit-results/<run-id>-attempt-N/`.
+The worker archives the previous attempt under `attempts/attempt-N/` before preparing a new attempt under the same run ID. A fresh coordinator uses `read_checkpoint` to discover completed assignments, read their paged replies, and reuse valid evidence while finishing the remaining work. Existing reports are drafts until final validation passes again. This restores durable files and receipts, not an interrupted model conversation. Resumed downloads use `audit-results/<project-name>-<run-id>-attempt-N/`.
 
 Provider policy blocks require access to be resolved and an explicit acknowledgement before a resume request is accepted. That acknowledgement records the user's confirmation; it grants no provider access. Old runs without checkpoints or with cleaned working files cannot resume. An already-running older worker retains its previous cleanup policy. See [README.md](README.md#resume-an-incomplete-audit) for commands and limits.
 

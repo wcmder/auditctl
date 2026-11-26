@@ -91,11 +91,24 @@ export async function saveResults(result, destination) {
 export async function fetchRun(host, runId, output) {
   const result = await remoteRequest(host, { action: 'fetch', run_id: runId });
   if (result.job?.run_id !== runId) throw new Error('VM returned results for a different run');
-  const attempt = result.job.attempt ?? 0;
-  if (!Number.isInteger(attempt) || attempt < 0 || attempt > 32) throw new Error('Invalid result attempt');
-  const directory = output ? resolve(output) : resolve('audit-results', attempt ? `${runId}-attempt-${attempt}` : runId);
+  const directory = resultDirectory(result, output);
   const path = await saveResults(result, directory);
   return { path, job: result.job };
+}
+
+export function resultDirectory(result, output) {
+  const runId = result.job?.run_id;
+  if (!validRunId(runId)) throw new Error('Invalid result run ID');
+  const attempt = result.job.attempt ?? 0;
+  if (!Number.isInteger(attempt) || attempt < 0 || attempt > 32) throw new Error('Invalid result attempt');
+  if (output) return resolve(output);
+  const file = result.files?.find(file => file.name === 'manifest.json');
+  if (!file) throw new Error('Result bundle is missing manifest.json');
+  const manifest = JSON.parse(Buffer.from(file.data, 'base64').toString('utf8'));
+  // The VM-supplied project name is a label, never a filesystem path.
+  const project = (typeof manifest.repo === 'string' ? manifest.repo : '')
+    .replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 80).replace(/^[._-]+|[._-]+$/g, '') || 'project';
+  return resolve('audit-results', `${project}-${runId}${attempt ? `-attempt-${attempt}` : ''}`);
 }
 
 export function formatProgress(job, now = Date.now()) {

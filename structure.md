@@ -81,6 +81,7 @@ Keep gateway, authentication, filesystem, and lifecycle decisions in their ownin
 - Batch independent tasks. Preserve ordering when a task depends on a previous result, particularly candidate and final record verification.
 - In standard/deep audits, accepted critic discoveries or reassignments must return to the work queue. A critic being called “final” is not a reason to defer available source or stop after two waves.
 - Enforce continuation in the worker, not only in the coordinator prompt. After a successful coordinator exit, derive pending planned, in-progress, candidate, and deferred work from the ledger and uploaded source. Pending in-snapshot work prevents completion and requires another coordinator pass while execution time and mandatory agent reserves remain.
+- Respect the skill's ledger semantics: finding-bearing units remain `candidate` after verification. A candidate is pending only when its linked final records or required independent verification are missing or invalid. Never erase fingerprint links or relabel such units covered/blocked to satisfy completion. Use the same verification checks for continuation and final validation.
 - Continuation must reuse saved reports, completed assignments and unchanged verified records. Preserve all pass events and the same attempt deadline; do not reset time or the 64-assignment budget for each pass.
 - Preserve quick's single-wave behavior and distinguish genuine dependency/deployment blockers from addressable source work. Never automatically continue after provider policy, authentication, model-service, transport, cancellation or execution-resource failures. A failed continuation with no recorded work/evidence progress must stop explicitly as stalled, retaining its checkpoint rather than looping indefinitely.
 - Detect MCP transport closure in delegated sessions even when the model process exits successfully. Record a failed assignment and block subsequent work in that attempt; only explicit resume may start a fresh attempt after recovery.
@@ -155,6 +156,7 @@ Only the worker may mark the job completed after its independent final checks. A
 - Recheck source integrity and match run metadata to the actual snapshot, revision, dirty state, and profile.
 - Validate source paths and line numbers, fingerprint links, assignment ownership, read receipts, and record-bound independent verification.
 - Do not accept unfinished planned, in-progress, or candidate coverage as completed work. Preserve disclosed blocked, deferred, and out-of-scope work according to the skill contract.
+- A verified `needs_validation` finding can be final at that verdict while its deployment/evidence blocker remains unresolved. Verify the accuracy of the stated limitation; do not require it to become confirmed before its ledger unit is considered reconciled. Run consistency diagnostics even when metadata still declares incomplete, so missing links or receipts are visible.
 - Distinguish findings from gaps: only confirmed findings receive severity; needs-validation records retain their exact missing evidence or deployment fact.
 - Derive human-readable conclusions from the final structured records. Missing or empty findings are not proof that the target is secure.
 - Preserve validation output and trusted evidence outside the uploaded source. Structural validation does not prove every security claim correct or establish exhaustive coverage.
@@ -167,6 +169,7 @@ Only the worker may mark the job completed after its independent final checks. A
 - Before resume, verify retained source, evidence inventory and hashes, original worker code, runtime pins, and immutable configuration.
 - Resume creates a new attempt under the same run ID and a fresh coordinator session. It restores durable evidence, not native model conversation state or interrupted reasoning.
 - Reuse completed work only where its evidence remains valid. Do not treat earlier verification as approval of changed records.
+- Default local result folders use the manifest project name before the run ID, with an attempt suffix on resumed downloads. Sanitize project labels to one bounded path component; preserve explicit output paths and never rename existing results automatically.
 - Archive the prior attempt before editing its state. Keep downloads from resumed attempts separate from previous local results and refuse overwrites.
 - A resumed attempt may receive a new timeout. Preserve its original model, profile, memory, concurrency, and worker; incompatible changes require a new run.
 - Retain source and controller files for incomplete, failed, and cancelled runs. They do not automatically expire.

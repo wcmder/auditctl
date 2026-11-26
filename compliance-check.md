@@ -1,5 +1,13 @@
 # Complete workspace compliance check
 
+## Follow-up: verified finding-bearing ledger units
+
+The saved run `run-f72dd412bef04ef89fbfe1ef6b196b77` exposed another contract defect missed by the earlier scan: the pinned skill requires finding-bearing units to remain `candidate`, while auditctl treated every candidate as unfinished. The coordinator reported this conflict and removed finding links while relabeling units blocked. Final validation only displayed the incomplete metadata marker, hiding the resulting consistency errors.
+
+**Fixed:** continuation and final validation now share independent record-verification checks. Candidate units with linked, verified final records retain their status and leave the pending queue; missing records or approvals and changed final hashes still prevent completion. A final `needs_validation` verdict can accurately preserve its external blocker. Consistency diagnostics now run after successful schema validation even when run metadata declares incomplete.
+
+Three new regression cases cover standard-profile completion with retained candidate links, missing/changed records and required verification, quick-profile exact-hash approval, and consistency diagnostics under incomplete metadata. The standard case exercises the worker completion path without an extra pass. All 36 Node test groups (including the expanded Python suite), real VM integration fixtures and static checks passed. No model calls were made. Rules and user documentation were updated. This is fixed behavior in new workers; the saved run and its original pinned worker were not modified or resumed. Earlier inventory hashes below describe their respective reviewed revisions, not this subsequent change.
+
 ## Remediation verified
 
 Both defects below are **fixed and regression-tested**. The worker now classifies delegated MCP closure before accepting a successful-process reply and treats it as an attempt-wide blocking failure. Explicit resume starts a fresh attempt after recovery.

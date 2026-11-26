@@ -187,7 +187,7 @@ auditctl run /path/to/project --host audit-vm --profile standard \
 
 The CLI creates one in-memory snapshot, hashes every file, uploads it over SSH into a fresh run directory, and verifies it on the VM. Local edits after snapshot creation do not change that upload. The trusted worker is uploaded automatically. Worker code updates take effect on new runs. If `runtime-lock.json` changes, rerun bootstrap (and provisioning when the Node version changes) to install the newly pinned tools.
 
-The command prints the run ID, polls status, then downloads results to `./audit-results/<run-id>/`. A completed job has passed the skill's findings and coverage validators, source integrity checks, and worker consistency checks. Finding files and line numbers must exist in the snapshot; fingerprints must link to coverage units; covered paths must have actual read receipts; and verification must come from real independent agent assignments. Final records are bound to verifier-approved record hashes. `audit-evidence.json` contains the trusted assignment receipts, while `runtime-lock.json` records the pinned tools. These checks do not prove every security claim correct; review the report and evidence.
+The command prints the run ID, polls status, then downloads results to `./audit-results/<project-name>-<run-id>/`. A completed job has passed the skill's findings and coverage validators, source integrity checks, and worker consistency checks. Finding files and line numbers must exist in the snapshot; fingerprints must link to coverage units; covered paths must have actual read receipts; and verification must come from real independent agent assignments. Final records are bound to verifier-approved record hashes. `audit-evidence.json` contains the trusted assignment receipts, while `runtime-lock.json` records the pinned tools. These checks do not prove every security claim correct; review the report and evidence.
 
 ### Choose a model with `--model`
 
@@ -224,6 +224,8 @@ The pinned Cloudflare findings and coverage validators independently limit each 
 ### Choose an audit profile
 
 For standard/deep audits, the worker continues addressable coverage after a coordinator exits early. It derives pending work from the coverage ledger and uploaded snapshot, saves a worker-owned queue, and starts a fresh coordinator pass with the saved evidence. There is no two-wave limit. All passes share the original attempt timeout and assignment budget. Progress identifies the coordinator pass and pending unit count.
+
+Finding-bearing ledger units retain the skill's `candidate` status after verification. They are pending only while linked final records or required verification are missing or invalid. A verified final `needs_validation` record may retain its external blocker without forcing repeated investigation; changed records require fresh final approval.
 
 Continuation stops for genuine external blockers, provider/authentication/transport or resource failures, cancellation, insufficient agent reserves, or a corrective pass with no recorded progress. It never silently marks unfinished work complete. Quick retains its single-wave policy. These changes apply to new workers; existing checkpoint resumes retain their original worker.
 
@@ -300,7 +302,7 @@ Resume keeps the run ID and creates a new attempt. It verifies the source snapsh
 
 The optional timeout is a fresh execution budget for the resumed attempt; omitting it keeps the previous setting. Model, profile, memory, and concurrency remain unchanged. `--detach` starts the attempt without waiting. If service startup fails after preparation, use `start` to retry the prepared attempt. A run supports at most 32 resumptions and retains the existing 64-assignment limit across attempts.
 
-Before restarting, auditctl archives the previous attempt's reports, checkpoint, job state, and available event/check/evidence logs under `attempts/attempt-N/` on the VM. New downloads use `audit-results/<run-id>-attempt-N/` to preserve the earlier local results. `job.json` includes attempt history; the normal download contains the latest attempt and does not bundle all archived attempts.
+Before restarting, auditctl archives the previous attempt's reports, checkpoint, job state, and available event/check/evidence logs under `attempts/attempt-N/` on the VM. New downloads use `audit-results/<project-name>-<run-id>-attempt-N/` to preserve the earlier local results. `job.json` includes attempt history; the normal download contains the latest attempt and does not bundle all archived attempts.
 
 A recorded provider policy block is never retried automatically. After provider access is actually resolved, explicitly acknowledge that when resuming:
 

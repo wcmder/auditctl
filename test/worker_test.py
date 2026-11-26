@@ -16,6 +16,59 @@ spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
+    def test_verified_finding_units_remain_candidate_without_pending_work(self):
+        path, _ = self.upload()
+        ledger = self.fixture_reports(path)
+        record = {'fingerprint': 'validated-lead', 'verdict': 'needs_validation',
+                  'trace': [{'file': 'src/example.txt', 'line': 1}], 'evidence': [{'file': 'src/example.txt', 'line': 1}]}
+        ledger[0].update(status='candidate', result_fingerprints=[record['fingerprint']])
+        worker.atomic_json(path / 'reports' / 'coverage-ledger.json', ledger)
+        worker.atomic_json(path / 'reports' / 'findings.json', [record])
+        self.assertEqual(len(worker.pending_coverage(path)), 1)
+        self.add_agent(path, 'candidate_verifier', 10, record)
+        self.assertEqual(len(worker.pending_coverage(path)), 1)
+        self.add_agent(path, 'record_verifier', 11, record)
+        self.assertEqual(worker.pending_coverage(path), [])
+        self.assertEqual(worker.report_consistency(path), [])
+        with patch.object(worker, 'bounded_process', return_value={'exit_code': 0, 'output': '', 'blocker': None}), patch.object(worker, 'skill_root', return_value=self.root):
+            self.assertTrue(worker.validate_reports(path)['valid'])
+            with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'):
+                worker.audit_job(path)
+        self.assertEqual(worker.state(path)['status'], 'completed')
+        self.assertEqual(worker.state(path)['coordinator_pass'], 1)
+        self.assertEqual(json.loads(worker.read_regular(path / 'reports', 'coverage-ledger.json'))[0]['status'], 'candidate')
+        record['title'] = 'changed after verification'
+        worker.atomic_json(path / 'reports' / 'findings.json', [record])
+        self.assertEqual(len(worker.pending_coverage(path)), 1)
+        self.assertTrue(any('final record' in e for e in worker.report_consistency(path)))
+        worker.atomic_json(path / 'reports' / 'findings.json', [])
+        self.assertEqual(len(worker.pending_coverage(path)), 1)
+
+    def test_quick_accepts_unchanged_verified_candidate_but_requires_final_hash(self):
+        path, _ = self.upload(); ledger = self.fixture_reports(path)
+        worker.update(path, profile='quick')
+        metadata = json.loads(worker.read_regular(path / 'reports', 'run-metadata.json'))
+        metadata['profile'] = 'quick'; worker.atomic_json(path / 'reports' / 'run-metadata.json', metadata)
+        record = {'fingerprint': 'quick-lead', 'verdict': 'needs_validation',
+                  'trace': [{'file': 'src/example.txt', 'line': 1}], 'evidence': []}
+        ledger[0].update(status='candidate', result_fingerprints=[record['fingerprint']])
+        worker.atomic_json(path / 'reports' / 'coverage-ledger.json', ledger)
+        worker.atomic_json(path / 'reports' / 'findings.json', [record])
+        self.add_agent(path, 'candidate_verifier', 10, record)
+        self.assertEqual(worker.report_consistency(path), [])
+        record['title'] = 'changed'; worker.atomic_json(path / 'reports' / 'findings.json', [record])
+        self.assertTrue(any('record hash' in e for e in worker.report_consistency(path)))
+
+    def test_incomplete_metadata_does_not_hide_missing_finding_links(self):
+        path, _ = self.upload(); self.fixture_reports(path)
+        worker.atomic_json(path / 'reports' / 'run-metadata.json', {'run_status': 'incomplete'})
+        worker.atomic_json(path / 'reports' / 'findings.json', [{'fingerprint': 'unlinked', 'trace': [], 'evidence': []}])
+        with patch.object(worker, 'bounded_process', return_value={'exit_code': 0, 'output': '', 'blocker': None}), patch.object(worker, 'skill_root', return_value=self.root):
+            result = worker.validate_reports(path)
+        self.assertFalse(result['valid'])
+        self.assertIn('Skill run-metadata does not declare complete', result['errors'])
+        self.assertTrue(any('not linked' in e for e in result['errors']))
+
     def test_delegated_transport_failure_blocks_work_until_explicit_resume(self):
         path, request = self.upload()
         event = json.dumps({'item': {'type': 'mcp_tool_call', 'server': 'auditctl',
