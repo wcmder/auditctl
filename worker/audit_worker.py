@@ -367,7 +367,7 @@ def assert_tool_inventory(document):
 
 def sandbox_command(source, command):
     args = ['/usr/bin/timeout', '--signal=TERM', '--kill-after=2', '30', '/usr/bin/prlimit', '--as=805306368', '--cpu=20',
-            '--nproc=64', '--nofile=64', '--fsize=8388608', '--core=0', '--', '/usr/bin/bwrap',
+            '--nofile=64', '--fsize=8388608', '--core=0', '--', '/usr/bin/bwrap',
             '--unshare-all', '--new-session', '--die-with-parent', '--cap-drop', 'ALL', '--clearenv',
             '--ro-bind', '/usr', '/usr', '--ro-bind', '/bin', '/bin', '--ro-bind', '/lib', '/lib',
             '--ro-bind-try', '/lib64', '/lib64', '--ro-bind', str(source), '/source',
@@ -380,7 +380,9 @@ def sandbox_command(source, command):
         # Add this mount before remounting the root filesystem read-only.
         at = args.index('--size')
         args[at:at] = ['--ro-bind', str(Path('/opt/auditctl/node').resolve()), '/toolchain']
-    args.extend(['--chdir', '/source', '--', '/bin/sh', '-c', 'mkdir -p /scratch/home /scratch/tmp /scratch/cache; ' + command])
+    # Apply NPROC after entering the user namespace. Applying it to bwrap itself
+    # counts the host auditor's controller threads and can prevent namespace creation.
+    args.extend(['--chdir', '/source', '--', '/usr/bin/prlimit', '--nproc=64', '--', '/bin/sh', '-c', 'mkdir -p /scratch/home /scratch/tmp /scratch/cache; ' + command])
     return args
 
 
@@ -1220,6 +1222,8 @@ def incomplete(path, reason):
         metadata = {'run_id': path.name}
     if not isinstance(metadata, dict):
         metadata = {'run_id': path.name}
+    if metadata.get('run_status') == 'incomplete' and metadata.get('incomplete_reason') and metadata['incomplete_reason'] != reason:
+        metadata.setdefault('coordinator_incomplete_reason', metadata['incomplete_reason'])
     metadata.update(run_status='incomplete', incomplete_reason=reason)
     atomic_json(metadata_path, metadata)
     try:
@@ -1265,6 +1269,13 @@ def audit_job(path):
         validation = validate_reports(path)
         atomic_json(path / 'validation.json', validation)
         if not validation['valid']:
+            try:
+                metadata = json.loads(read_regular(path / 'reports', 'run-metadata.json'))
+            except (OSError, ValueError):
+                metadata = {}
+            if isinstance(metadata, dict) and metadata.get('run_status') == 'incomplete' and metadata.get('incomplete_reason'):
+                reason = re.sub(r'[\x00-\x1f\x7f]', ' ', str(metadata['incomplete_reason']))[:2000]
+                raise AuditFailure('Coordinator reported incomplete: ' + reason + '; see REPORT.md and validation.json', 'audit_incomplete')
             raise RuntimeError('Report validation failed: ' + '; '.join(validation['errors'])[:3000])
         update(path, status='completed', finished_at=time.time())
     except UserCancelled:

@@ -35,6 +35,49 @@ def run_vm_smoke(worker, lock):
         return path
 
     try:
+        fork_probe = '''import os,signal,time,json
+children=[];blocked=False
+try:
+ for index in range(70):
+  try: pid=os.fork()
+  except BlockingIOError: blocked=True;break
+  if pid==0: time.sleep(5);os._exit(0)
+  children.append(pid)
+ assert blocked and len(children)<64, (blocked,len(children))
+ print(json.dumps({'process_limit_enforced':True,'children_started':len(children)}))
+finally:
+ for pid in children:
+  try: os.kill(pid,signal.SIGKILL)
+  except ProcessLookupError: pass
+ for pid in children: os.waitpid(pid,0)
+'''
+        sandbox_script = '''import pathlib,sys,threading,shlex,json
+ns={'__name__':'trusted_fixture'}
+exec(''' + repr(original_worker) + ''',ns)
+p=pathlib.Path(sys.argv[2]);ns['ensure_job_limits'](p)
+stop=threading.Event();threads=[threading.Thread(target=stop.wait) for _ in range(70)]
+for t in threads:t.start()
+try:
+ command='python3 -I -S -c '+shlex.quote(''' + repr(fork_probe) + ''')
+ old=ns['sandbox_command'](p/'source',command);old.remove('--nproc=64');old.insert(old.index('--'),'--nproc=64')
+ before=ns['bounded_process'](old,env={},seconds=10)
+ assert before['exit_code'] and 'namespace failed' in before['output'],before
+ after=ns['sandbox_check'](p,command)
+ assert after['exit_code']==0 and not after['blocker'],after
+ (p/'sandbox-load.json').write_text(json.dumps({'before':before,'after':after}))
+ ns['update'](p,status='completed')
+finally:
+ stop.set()
+ for t in threads:t.join()
+'''
+        sandbox_load = fixture(sandbox_script)
+        worker.rpc({'action': 'start', 'run_id': sandbox_load.name})
+        deadline = time.monotonic() + 20
+        while not worker.state(sandbox_load).get('cleanup', {}).get('completed_at') and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert worker.state(sandbox_load).get('cleanup', {}).get('completed_at'), worker.state(sandbox_load)
+        assert json.loads((sandbox_load / 'sandbox-load.json').read_text())['after']['exit_code'] == 0
+
         # Exercise real delegation processes with a fixed fake model response.
         delegate_runner = '''import pathlib,sys,time,json
 ns={'__name__':'trusted_fixture'}
@@ -139,7 +182,8 @@ time.sleep(90)
         return {'aggregate_limits': parallel_result['kernel'], 'custom_memory_bytes': int(kernel['memory.max']),
                 'parallel_agents': parallel_result['agents'], 'running_cancel': 'passed', 'queued_cancel': 'passed',
                 'failed_service_recovery': 'passed', 'fetch_incomplete': 'passed', 'failure_retention': 'passed',
-                'checkpoint_resume': 'passed', 'normal_exit_cleanup': 'passed', 'model_requests': 0}
+                'checkpoint_resume': 'passed', 'normal_exit_cleanup': 'passed',
+                'sandbox_under_controller_load': 'passed', 'sandbox_process_limit': 'passed', 'model_requests': 0}
     finally:
         for unit in units:
             worker.bounded_process(['/usr/bin/systemctl', '--user', 'stop', unit], env=worker.systemd_env(), seconds=20)

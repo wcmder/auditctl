@@ -348,6 +348,23 @@ finally:
         self.assertNotIn('--bind', args)
         self.assertNotIn('/home', args)
         self.assertNotIn('/run', args)
+        self.assertGreater(args.index('--nproc=64'), args.index('/usr/bin/bwrap'))
+        self.assertEqual(args[args.index('--nproc=64') - 1], '/usr/bin/prlimit')
+
+    def test_coordinator_incomplete_reason_survives_worker_validation(self):
+        path, _ = self.upload()
+        metadata = {'run_status': 'incomplete', 'incomplete_reason': 'coverage gaps and missing dependency'}
+        worker.atomic_json(path / 'reports' / 'run-metadata.json', metadata)
+        result = {'exit_code': 0, 'output': '', 'blocker': None}
+        validation = {'valid': False, 'errors': ['Skill run-metadata does not declare complete']}
+        with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'), patch.object(worker, 'bounded_process', return_value=result), patch.object(worker, 'validate_reports', return_value=validation):
+            worker.audit_job(path)
+        job = worker.state(path)
+        self.assertEqual(job['status'], 'incomplete')
+        self.assertEqual(job['reason_code'], 'audit_incomplete')
+        self.assertIn('coverage gaps and missing dependency', job['reason'])
+        saved = json.loads(worker.read_regular(path / 'reports', 'run-metadata.json'))
+        self.assertEqual(saved['coordinator_incomplete_reason'], metadata['incomplete_reason'])
 
     def test_unknown_native_execution_tool_rejected(self):
         safe = [{'type': 'additional_tools', 'tools': [{'name': 'functions', 'tools': [{'name': 'exec', 'description': '### `list_mcp_resources`'}]}]}]

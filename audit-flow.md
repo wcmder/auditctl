@@ -264,7 +264,7 @@ Worker returns bounded stdout and exit/blocker information
 Scratch disappears; minimal check evidence is logged
 ```
 
-Each check has external networking disabled, an allowlisted environment, no mounted host home or credentials, 64 MiB scratch space, a 30-second wall limit, 20 CPU seconds, 768 MiB virtual address space per process, a 64-process limit for the user, 64 file descriptors, and an 8 MiB per-file limit. Aggregate job cgroups apply as well.
+Each check has external networking disabled, an allowlisted environment, no mounted host home or credentials, 64 MiB scratch space, a 30-second wall limit, 20 CPU seconds, 768 MiB virtual address space per process, a 64-process limit for the sandbox user namespace, 64 file descriptors, and an 8 MiB per-file limit. The process limit is applied after entering the sandbox user namespace, so host-side controller threads do not consume that namespace's allowance or block its creation. Aggregate job cgroups apply as well.
 
 The agent can create a disposable copy under `/scratch` when a build must write beside source. It cannot download dependencies. Source files, retained reports, other agents' controller directories, and credentials are not writable or exposed as writable mounts to target code.
 
@@ -341,7 +341,7 @@ Provider policy blocks require access to be resolved and an explicit acknowledge
 
 ## 14. Failures and cancellation
 
-Model errors preserve the provider message. If a delegated request is blocked by cybersecurity policy, the worker records the block, prevents further delegated/source-check work, and finishes incomplete. It does not automatically change prompts or retry to bypass the policy. Provider access must be resolved separately.
+When the coordinator explicitly leaves coverage or evidence unfinished, the worker preserves its incomplete reason and keeps the run incomplete. A metadata completion check does not replace that explanation. Model errors preserve the provider message. If a delegated request is blocked by cybersecurity policy, the worker records the block, prevents further delegated/source-check work, and finishes incomplete. It does not automatically change prompts or retry to bypass the policy. Provider access must be resolved separately.
 
 Cancellation marks the job for cancellation, stops its systemd control group, and finalizes an incomplete report with terminal status `cancelled`. Uploaded jobs can be cancelled before execution; queued jobs can be stopped before their worker begins. Status checks detect missing or failed services and recover orphaned runs to explicit incomplete results.
 

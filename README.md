@@ -304,7 +304,7 @@ Codex's native shell, user configuration, hooks, plugins, apps, and native subag
 
 Every job runs as a persistent systemd user service with aggregate limits covering the coordinator, delegated agents, MCP processes, and target checks: **4 GiB memory by default (configurable with `--memory-mib`), zero swap, 256 tasks, and 100% CPU quota (one CPU)**. Kernel cgroup values are checked against the job's configured memory limit before target execution. The service also has a maximum runtime and kills its entire control group on stop. A machine without these controls fails preflight.
 
-Target code runs only through `sandbox_exec`, in a fresh Bubblewrap namespace: external networking is disabled, source and toolchain are read-only, credentials and the host home are absent, and environment variables come from an explicit allowlist. Each check gets a disposable 64 MiB scratch filesystem, a 30-second wall limit, 20 CPU seconds, 768 MiB address space per process, at most 64 processes for the user, 64 file descriptors, and 8 MiB per file. Only bounded stdout evidence is retained; scratch files are discarded. Checks that cannot fit these controls must remain `needs_validation`.
+Target code runs only through `sandbox_exec`, in a fresh Bubblewrap namespace: external networking is disabled, source and toolchain are read-only, credentials and the host home are absent, and environment variables come from an explicit allowlist. Each check gets a disposable 64 MiB scratch filesystem, a 30-second wall limit, 20 CPU seconds, 768 MiB address space per process, at most 64 processes for the sandbox user namespace, 64 file descriptors, and 8 MiB per file. The process limit is applied inside the sandbox user namespace so controller threads do not prevent namespace creation. Only bounded stdout evidence is retained; scratch files are discarded. Checks that cannot fit these controls must remain `needs_validation`.
 
 The VM controller needs model network access; target check processes do not receive that access or the controller's credentials. Source is never run during local snapshot creation or upload. Target tests cannot download dependencies. The supported toolchain is what provisioning installed; tests requiring other runtimes may need validation rather than execution.
 
@@ -351,6 +351,8 @@ npm run test:vm -- --host audit-vm
 ## Model service failures
 
 auditctl explicitly passes `-c daybreak=true` to both coordinator and delegated Codex commands. This works with user configuration disabled and requires approved Daybreak access on the VM's authenticated account/workspace or API project. Updating the local worker applies this setting to new runs; existing runs and checkpoint resumes retain their original worker code.
+
+A coordinator can also deliberately declare an audit incomplete because coverage or evidence is missing. The worker preserves that specific reason in status and report metadata rather than replacing it with only a completion-marker validation error. An incomplete declaration is not converted into a successful result.
 
 If Codex exits with a model error, the worker records its message in job status and the incomplete report. Delegated-agent errors also retain their provider message and reason code in assignment receipts, rather than becoming only `agent_exit_1`. A cybersecurity policy block is classified as `model_policy_block`. The worker does not retry the request automatically or change the prompt to bypass the block.
 
