@@ -1,6 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatProgress, resourceOptions } from '../src/pipeline.js';
+import { formatProgress, resourceOptions, runOptions } from '../src/pipeline.js';
+
+test('run validation rejects invalid profiles, budgets and empty explicit model IDs', () => {
+  assert.equal(runOptions({ model: 'gpt-6-sol' }).model, 'gpt-6-sol');
+  for (const model of ['', ' gpt-6-sol', 'gpt-6-sol\n', 42, null]) assert.throws(() => runOptions({ model }), /model/);
+  assert.throws(() => runOptions({ profile: 'unknown' }), /Profile/);
+  assert.throws(() => runOptions({ timeout: '0' }), /Timeout/);
+});
 
 test('run resources default to 4 GiB and four agents with validated overrides', () => {
   assert.deepEqual(resourceOptions(), { memory_mib: 4096, max_concurrent_agents: 4 });

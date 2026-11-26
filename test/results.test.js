@@ -14,6 +14,20 @@ const fixture = () => {
   const job = { run_id: 'run-' + '1'.repeat(32), status: 'incomplete' };
   return { job, files: [pack('job.json', JSON.stringify(job)), pack('manifest.json', '{}'), pack('run-metadata.json', '{}'), pack('REPORT.md', '# Incomplete audit')] };
 };
+test('downloads accept files over 8 MiB and bundles over 56 MiB', async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'auditctl-large-results-')));
+  try {
+    const bundle = fixture();
+    const content = Buffer.alloc(9 * 1024 * 1024, 'x');
+    bundle.files = bundle.files.filter(file => file.name !== 'REPORT.md');
+    for (const name of ['REPORT.md', 'architecture.md', 'FINDINGS-DETAIL.md', 'NEEDS-VALIDATION.md', 'events.jsonl', 'checks.jsonl', 'audit-evidence.json']) {
+      bundle.files.push(pack(name, content));
+    }
+    const output = join(temp, 'results');
+    await saveResults(bundle, output);
+    assert.equal((await readFile(join(output, 'REPORT.md'))).length, content.length);
+  } finally { await rm(temp, { recursive: true, force: true }); }
+});
 test('results verify checksums, reject traversal and do not overwrite', async () => {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'auditctl-results-')));
   try {

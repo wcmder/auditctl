@@ -10,6 +10,8 @@ See [roadmap.md](roadmap.md) for the planned private LLM integration with the de
 
 Read [structure.md](structure.md) before changing workspace architecture, security boundaries, job lifecycle, or recovery behavior. It defines component ownership and maintenance rules.
 
+The dated [workspace compliance check](compliance-check.md) records reviewed rule groups, corrections, verification, and remaining validation limits.
+
 ## Install the command
 
 From the project directory, run once:
@@ -162,7 +164,7 @@ auditctl preview /path/to/project --json
 
 The preview shows a file-count and size summary by default. Add `--details` to list selected file paths, or `--json` for the full manifest. Nothing is uploaded. It includes current working-tree contents, uncommitted changes, and untracked files. Git applies the root `.gitignore` and nested `.gitignore` files throughout the workspace, preserving each file’s directory scope, precedence, anchored patterns, and `!` negations. Files matching the final ignore rules are excluded even if tracked. Git’s rule that a child cannot be re-included while its parent directory remains ignored also applies. Preview and upload share exactly the same selection code. Non-Git directories are supported using an isolated temporary Git index and their `.gitignore` files.
 
-Built-in exclusions cover `.git/`, `.auditctl/`, `.aws/`, `.ssh/`, `.codex/`, `.agents/`, `node_modules/`, `__pycache__/`, `audit-results/`, the selected hosts configuration, private key formats, and `.env` files except `.env.example`, `.env.sample`, and `.env.template`. These checks do not guarantee that all secrets are excluded; review the selected paths and keep project ignore rules current. Submodules, symlinks, hard links, and special files are rejected. Limits are 4 MiB per source file, 64 MiB total by default, and 10,000 files. For a larger workspace, pass `--max-workspace-mib 128` to both `preview` and `run`; the worker enforces a hard ceiling of 128 MiB. Source file and file-count limits remain unchanged. Narrow the workspace if it exceeds these limits.
+Built-in exclusions cover `.git/`, `.auditctl/`, `.aws/`, `.ssh/`, `.codex/`, `.agents/`, `node_modules/`, `__pycache__/`, `audit-results/`, the selected hosts configuration, private key formats, and `.env` files except `.env.example`, `.env.sample`, and `.env.template`. These checks do not guarantee that all secrets are excluded; review the selected paths and keep project ignore rules current. Submodules, symlinks, hard links, and special files are rejected. Source files have no independent size cap: a 5 MiB or larger file is accepted when it fits within the remaining total workspace budget. The workspace limit is 64 MiB by default, with at most 10,000 files. For a larger workspace, pass `--max-workspace-mib 128` to both `preview` and `run`; the worker enforces a hard ceiling of 128 MiB. Large source reads remain paginated and bounded by that total budget. Scratch capacity and upstream validator constraints are separate from the source budget. Narrow the workspace if its total size or file count exceeds these limits.
 
 ### Upload and run
 
@@ -213,6 +215,12 @@ GPT-6.2 Sol and Astra use standard safeguards with Blue; reduced refusals requir
 
 Use a model included in your approval and supported by the VM's Codex authentication method. If Codex reports that Daybreak is unavailable for a model, or that a model is unsupported with ChatGPT sign-in, select an approved compatible model explicitly. Model IDs are listed in OpenAI's [model catalog](https://developers.openai.com/api/docs/models/all); catalog presence does not grant Codex access.
 
+### Report and result sizes
+
+Shared reports, checkpoint evidence, and downloads have no auditctl-imposed file or bundle byte caps. Report reads are paginated; coordinators must follow continuation offsets to read the whole file. Report writes and MCP requests are not capped at the former 2 MiB/4 MiB thresholds. Safe filenames, no-follow regular-file checks, hash verification, atomic writes, and overwrite protection still apply.
+
+The pinned Cloudflare findings and coverage validators independently limit each structured JSON input to 5 MiB and enforce schema/collection bounds. These are upstream validation constraints, not Markdown-report or download limits. Provider token/context limits and available memory/disk also still apply; result bundles currently use buffered JSON/base64 transfer.
+
 ### Choose an audit profile
 
 `--profile` selects the Cloudflare skill's coverage and verification workflow. The worker passes the profile to the coordinator; it does not change the model, upload exclusions, sandbox permissions, or execution limits.
@@ -260,7 +268,7 @@ auditctl logs <run-id> --host audit-vm
 auditctl fetch <run-id> --host audit-vm
 ```
 
-Logs are available after the Codex session finishes; use status while it is running. Controller event logs retain a bounded tail rather than stopping a long audit merely because source-read events filled the log buffer. Job status records `events_truncated` when older events were dropped. Target-check stdout still has a hard output limit. `fetch --output /absolute/path/to/new-results` selects another destination. Downloads verify hashes, reject symlinked directories and unexpected filenames, and refuse to overwrite an existing directory.
+Logs are available after the Codex session finishes; use status while it is running. Controller event logs retain a bounded tail rather than stopping a long audit merely because source-read events filled the log buffer. Job status records `events_truncated` when older events were dropped. Target-check stdout still has a hard output limit. `fetch --output /absolute/path/to/new-results` selects another destination. Downloads verify hashes, reject symlinked directories and unexpected filenames, and refuse to overwrite an existing directory. auditctl imposes no per-file or total result-download size cap; fetch transport also disables the ordinary command-output byte ceiling.
 
 To cancel a running job:
 
@@ -306,7 +314,7 @@ Codex's native shell, user configuration, hooks, plugins, apps, and native subag
 
 Every job runs as a persistent systemd user service with aggregate limits covering the coordinator, delegated agents, MCP processes, and target checks: **4 GiB memory by default (configurable with `--memory-mib`), zero swap, 256 tasks, and 100% CPU quota (one CPU)**. Kernel cgroup values are checked against the job's configured memory limit before target execution. The service also has a maximum runtime and kills its entire control group on stop. A machine without these controls fails preflight.
 
-Target code runs only through `sandbox_exec`, in a fresh Bubblewrap namespace: external networking is disabled, source and toolchain are read-only, credentials and the host home are absent, and environment variables come from an explicit allowlist. Each check gets a disposable 64 MiB scratch filesystem, a 30-second wall limit, 20 CPU seconds, 768 MiB address space per process, at most 64 processes for the sandbox user namespace, 64 file descriptors, and 8 MiB per file. The process limit is applied inside the sandbox user namespace so controller threads do not prevent namespace creation. Only bounded stdout evidence is retained; scratch files are discarded. Checks that cannot fit these controls must remain `needs_validation`.
+Target code runs only through `sandbox_exec`, in a fresh Bubblewrap namespace: external networking is disabled, source and toolchain are read-only, credentials and the host home are absent, and environment variables come from an explicit allowlist. Each check gets a disposable 64 MiB scratch filesystem, a 30-second wall limit, 20 CPU seconds, 768 MiB address space per process, at most 64 processes for the sandbox user namespace. auditctl does not set descriptor or individual-file size limits; inherited OS limits and the total scratch capacity still apply. The process limit is applied inside the sandbox user namespace so controller threads do not prevent namespace creation. Only bounded stdout evidence is retained; scratch files are discarded. Checks that cannot fit these controls must remain `needs_validation`.
 
 The VM controller needs model network access; target check processes do not receive that access or the controller's credentials. Source is never run during local snapshot creation or upload. Target tests cannot download dependencies. The supported toolchain is what provisioning installed; tests requiring other runtimes may need validation rather than execution.
 
@@ -350,7 +358,7 @@ To run the regression suite inside an isolated VM sandbox, with no external netw
 npm run test:sandbox -- --host audit-vm
 ```
 
-The sandbox uses a disposable source copy and bounded scratch storage, with explicit CPU, memory, process, file-size, and time limits. It makes no model requests and removes its temporary source copy afterward.
+The sandbox uses a disposable source copy and bounded scratch storage, with explicit CPU, memory, process, scratch-storage, and time limits. It makes no model requests and removes its temporary source copy afterward.
 
 Explicit VM integration checks use trusted sleep/failure fixtures, verify aggregate limits and cancellation/recovery, remove their test runs, and make no model requests:
 

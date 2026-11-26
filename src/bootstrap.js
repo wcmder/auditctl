@@ -9,7 +9,7 @@ test "$(id -u)" != 0 || { echo 'Use a dedicated unprivileged account' >&2; exit 
 command -v node >/dev/null
 command -v npm >/dev/null
 command -v git >/dev/null
-node -e 'const [a,b]=process.versions.node.split(".").map(Number); if(a<22 || (a===22 && b<20)) process.exit(1)'
+test "$(node --version)" = 'v${runtimeLock.node}' || { echo 'Node.js differs from runtime-lock.json; rerun remote provision.' >&2; exit 1; }
 mkdir -p "$HOME/.local/share/auditctl/runs" "$HOME/.local/share/auditctl/control"
 cd "$HOME/.local/share/auditctl/control"
 if ! command -v codex >/dev/null 2>&1 || [ "$(codex --version)" != 'codex-cli ${runtimeLock.codex}' ]; then

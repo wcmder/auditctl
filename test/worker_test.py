@@ -16,6 +16,61 @@ spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
+    def test_large_report_survives_mcp_paging_checkpoint_fetch_and_resume(self):
+        path, request = self.upload()
+        content = 'x' * (9 * 1024 * 1024) + 'END'
+        message = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                   'params': {'name': 'write_report', 'arguments': {'name': 'REPORT.md', 'content': content}}}
+        result = worker.bounded_process([sys.executable, worker.state(path)['worker'], '--mcp', str(path)],
+                                        input_data=(json.dumps(message) + '\n').encode(), seconds=15)
+        self.assertEqual(result['exit_code'], 0, result)
+        self.assertFalse(json.loads(result['output'])['result'].get('isError', False), result)
+        last = worker.tool_call(path, 'read_report', {'name': 'REPORT.md', 'column': len(content) - 100})
+        self.assertFalse(last['truncated']); self.assertTrue(last['content'].endswith('END'))
+        worker.incomplete(path, 'fixture partial report')
+        worker.finalize_stopped_run(path)
+        self.assertTrue(worker.read_regular(path / 'reports', 'REPORT.md').endswith(content.encode()))
+        files = worker.rpc({'action': 'fetch', 'run_id': path.name})['files']
+        self.assertTrue(base64.b64decode(next(f['data'] for f in files if f['name'] == 'REPORT.md')).endswith(content.encode()))
+        worker.prepare_resume(path, {'runtime_lock': request['runtime_lock']})
+        self.assertTrue(worker.read_regular(path / 'attempts' / 'attempt-0' / 'reports', 'REPORT.md').endswith(content.encode()))
+
+    def test_large_source_upload_verification_and_paged_reads(self):
+        _, request = self.upload()
+        data = b'x' * (5 * 1024 * 1024)
+        files = [{'path': 'large.txt', 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}]
+        request.update(run_id='run-' + 'f' * 32, snapshot={
+            'manifest': {'files': files, 'total_bytes': len(data), 'snapshot_sha256': worker.record_hash(files),
+                         'limits': {'max_workspace_mib': 64, 'max_file_bytes': None}},
+            'files': [{'path': 'large.txt', 'data': base64.b64encode(data).decode()}]})
+        with patch.object(worker, 'doctor'):
+            worker.upload(request)
+        path = worker.run_path(request['run_id'])
+        worker.verify_source(path)
+        first = worker.tool_call(path, 'read_source', {'path': 'large.txt'})
+        self.assertEqual(len(first['text']), 4000)
+        self.assertTrue(first['truncated'])
+        last = worker.tool_call(path, 'read_source', {'path': 'large.txt', 'column': len(data) - 1000})
+        self.assertEqual(last['text'], 'x' * 1000)
+        self.assertFalse(last['truncated'])
+        request['run_id'] = 'run-' + 'd' * 32
+        request['snapshot']['manifest']['limits']['max_workspace_mib'] = 4
+        with self.assertRaisesRegex(ValueError, 'size limit'):
+            worker.upload(request)
+
+    def test_upload_checks_aggregate_snapshot_digest_and_explicit_model(self):
+        path, request = self.upload()
+        request['run_id'] = 'run-' + 'e' * 32
+        request['snapshot']['manifest']['snapshot_sha256'] = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'snapshot digest'):
+            worker.upload(request)
+        self.assertFalse((worker.ROOT / 'runs' / request['run_id']).exists())
+        request['snapshot']['manifest']['snapshot_sha256'] = worker.record_hash(request['snapshot']['manifest']['files'])
+        for model in ('', 'gpt-6-sol\n', 42):
+            request['model'] = model
+            with self.assertRaisesRegex(ValueError, 'Model'):
+                worker.upload(request)
+
     def test_daybreak_hardware_auth_failure_stops_delegation_but_allows_explicit_resume_after_login(self):
         path, request = self.upload()
         message = 'You are approved for Daybreak Blue, but this session was not authenticated with one of your authorized hardware keys. Please re-authenticate with your hardware key.'
@@ -421,6 +476,7 @@ finally:
         self.assertNotIn('--bind', args)
         self.assertNotIn('/home', args)
         self.assertNotIn('/run', args)
+        self.assertFalse(any(arg.startswith(('--nofile=', '--fsize=')) for arg in args))
         self.assertGreater(args.index('--nproc=64'), args.index('/usr/bin/bwrap'))
         self.assertEqual(args[args.index('--nproc=64') - 1], '/usr/bin/prlimit')
 

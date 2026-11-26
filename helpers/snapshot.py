@@ -11,12 +11,15 @@ import subprocess
 import sys
 import tempfile
 
-MAX_FILE = 4 * 1024 * 1024
 DEFAULT_WORKSPACE_MIB = 64
 MAX_WORKSPACE_MIB = 128
 MAX_FILES = 10000
 DENIED_DIRS = {'.git', '.auditctl', '.ssh', '.aws', '.codex', '.agents', 'node_modules', 'audit-results', '__pycache__'}
 GIT_BINARY = shutil.which('git', path='/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin') or 'git'
+
+
+class WorkspaceLimitExceeded(ValueError):
+    pass
 
 
 def git(root, args, **kwargs):
@@ -46,7 +49,7 @@ def excluded(path, extra):
             or (name.startswith('.env') and name not in {'.env.example', '.env.sample', '.env.template'}))
 
 
-def safe_read(root_fd, path):
+def safe_read(root_fd, path, remaining_bytes):
     parts = path.split('/')
     if not path or any(p in {'', '.', '..'} for p in parts) or path.startswith('/') or '\\' in path:
         raise ValueError('Unsafe workspace path')
@@ -61,10 +64,10 @@ def safe_read(root_fd, path):
             before = os.fstat(leaf)
             if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
                 raise ValueError('Only regular, non-hardlinked files can be uploaded')
-            if before.st_size > MAX_FILE:
-                raise ValueError('File exceeds 4 MiB snapshot limit')
+            if before.st_size > remaining_bytes:
+                raise WorkspaceLimitExceeded('Workspace exceeds its total size budget')
             with os.fdopen(os.dup(leaf), 'rb') as stream:
-                data = stream.read(MAX_FILE + 1)
+                data = stream.read(remaining_bytes + 1)
             after = os.fstat(leaf)
             if len(data) != before.st_size or (before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
                 raise ValueError('File changed during snapshot; retry with a stable workspace')
@@ -112,7 +115,9 @@ def snapshot(root, extra=(), include_data=True, max_workspace_mib=DEFAULT_WORKSP
                     skipped.append({'path': path, 'reason': 'excluded'})
                     continue
                 try:
-                    data = safe_read(root_fd, path)
+                    data = safe_read(root_fd, path, max_total - total)
+                except WorkspaceLimitExceeded as error:
+                    raise ValueError(f'Workspace exceeds {max_workspace_mib} MiB total size budget at {path!r}; increase --max-workspace-mib or narrow the workspace') from error
                 except FileNotFoundError:
                     skipped.append({'path': path, 'reason': 'deleted'})
                     continue
@@ -134,7 +139,7 @@ def snapshot(root, extra=(), include_data=True, max_workspace_mib=DEFAULT_WORKSP
                              'snapshot_sha256': hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
                              'source_ref': commit.stdout.decode().strip() if commit and commit.returncode == 0 else None,
                              'dirty': bool(dirty.stdout) if dirty else None, 'files': manifest, 'total_bytes': total,
-                             'limits': {'max_workspace_mib': max_workspace_mib, 'max_file_bytes': MAX_FILE, 'max_files': MAX_FILES},
+                             'limits': {'max_workspace_mib': max_workspace_mib, 'max_file_bytes': None, 'max_files': MAX_FILES},
                              'skipped': skipped}, 'files': files}
         if len(json.dumps(result['manifest']).encode()) > 4 * 1024 * 1024:
             raise ValueError('Snapshot manifest exceeds 4 MiB; narrow the workspace')

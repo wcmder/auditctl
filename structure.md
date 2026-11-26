@@ -93,12 +93,12 @@ Keep gateway, authentication, filesystem, and lifecycle decisions in their ownin
 - Disable external networking. Start with an empty environment populated from an explicit allowlist; use scratch-local home, temporary directories, and caches.
 - Mount source and toolchains read-only. Do not expose host home directories, credentials, service sockets, other agents' control directories, or retained report directories to target code.
 - Allow writes only within the assigned disposable scratch filesystem. A build that needs adjacent writes may use a disposable source copy there.
-- Apply explicit CPU, memory, process, descriptor, file-size, storage, and wall-clock bounds. Preserve whole-job cgroup limits across the coordinator, delegates, MCP processes, and sandbox checks.
+- Apply explicit CPU, memory, process, scratch-storage, and wall-clock bounds. Preserve whole-job cgroup limits across the coordinator, delegates, MCP processes, and sandbox checks.
 - Apply the per-check process limit after entering the sandbox user namespace. Host controller threads must not prevent namespace creation or consume the sandbox's process allowance.
 - Verify kernel controls before target execution. Missing isolation or resource controls must block execution and remain visible as validation gaps.
 - Do not fetch target dependencies during an audit or contact live/shared systems to resolve missing evidence. Record unavailable dependencies and deployment facts explicitly.
 - Retain bounded stdout and structured check results only. Do not recursively copy scratch files or promote arbitrary target-generated artifacts into reports.
-- Serialize shared check-log appends and enforce cumulative bounds while holding the relevant lock.
+- Serialize shared check-log appends while holding the relevant lock. Preserve bounded stdout capture per check; do not reintroduce artifact-file size caps as a hidden consequence of log appending.
 - Closing a subprocess's output streams is not proof of process completion. Wait for exit within its deadline, and terminate the process group on timeout or output-limit failure.
 
 ### Current production limits
@@ -106,7 +106,7 @@ Keep gateway, authentication, filesystem, and lifecycle decisions in their ownin
 | Setting | Default or bound |
 | --- | --- |
 | Uploaded workspace | 64 MiB default; configurable up to 128 MiB |
-| Source file / file count | 4 MiB per file; at most 10,000 files |
+| Source file / file count | No independent file-size cap; files must fit within the total workspace budget; at most 10,000 files |
 | Whole-job memory | 4096 MiB default; configurable from 512 to 65536 MiB |
 | Concurrent delegated agents | 4 default; configurable from 1 to 8, excluding the coordinator |
 | Whole-job CPU / swap / tasks | One CPU quota; zero swap; 256 tasks |
@@ -115,9 +115,8 @@ Keep gateway, authentication, filesystem, and lifecycle decisions in their ownin
 | Delegated assignments / resumptions | 64 assignments across the run; at most 32 resumptions |
 | Sandbox scratch / wall time / CPU | 64 MiB; 30 seconds; 20 CPU seconds |
 | Sandbox address space / processes | 768 MiB per process; 64 processes in its user namespace |
-| Sandbox descriptors / file size | 64 descriptors; 8 MiB per file |
-| Shared report size | 2 MiB per report |
-| Download bounds | 8 MiB per file; 56 MiB total decoded bundle |
+
+Descriptor counts, individual sandbox file sizes, shared report sizes, and result-download file/bundle sizes have no auditctl-imposed caps. Preserve inherited OS limits, scratch capacity, job resources, and upstream validator constraints. The pinned structured-report validators have their own 5 MiB JSON-input and schema/collection limits. Large reports must remain readable through pagination, checkpointable, archivable, and downloadable without a smaller internal artifact-read or SSH capture ceiling.
 
 The code remains authoritative for enforcement. When a limit changes, update validation, help, documentation, and relevant tests together. A test harness may use a separately documented bounded policy; do not silently relax production controls to make tests pass.
 

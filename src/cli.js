@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { provisionScript, prepareWorkerScript } from './provision.js';
 import { promptPassword } from './password.js';
-import { snapshotWorkspace, runAudit, resumeAudit, remoteRequest, fetchRun, validRunId, resourceOptions } from './pipeline.js';
+import { snapshotWorkspace, runAudit, resumeAudit, remoteRequest, fetchRun, validRunId, resourceOptions, runOptions } from './pipeline.js';
 
 const help = `auditctl — remote security audit setup
 
@@ -55,7 +55,7 @@ export async function main(args = process.argv.slice(2)) {
     const [action, target, ...extra] = positionals;
     if (!target || extra.length) throw new Error('Supply exactly one workspace path or run ID');
     const resources = { memoryMib: values['memory-mib'], maxConcurrentAgents: values['max-concurrent-agents'] };
-    if (action === 'run') resourceOptions(resources);
+    if (action === 'run') runOptions({ ...resources, profile: values.profile, timeout: values.timeout, model: values.model });
     if (values['dry-run'] && !['preview', 'run'].includes(action)) throw new Error('--dry-run is supported for preview/run, not ' + action);
     if (action === 'preview' || values['dry-run']) {
       const snapshot = await snapshotWorkspace(target, { includeData: false, hostsFile: values['hosts-file'], maxWorkspaceMib: values['max-workspace-mib'] });

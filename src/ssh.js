@@ -21,7 +21,7 @@ function executeWith(host, env, password) {
     const execution = remoteExecution(script, { sudo: sudo && host.username !== 'root', password });
     return run('ssh', [...sshArgs(host), execution.command], { input: execution.input, env, inherit: true });
   };
-  execute.request = (command, input) => run('ssh', [...sshArgs(host), command], { input, env });
+  execute.request = (command, input, { maxOutput } = {}) => run('ssh', [...sshArgs(host), command], { input, env, ...(maxOutput !== undefined ? { maxOutput } : {}) });
   return execute;
 }
 

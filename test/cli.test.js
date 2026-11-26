@@ -7,6 +7,17 @@ import { fileURLToPath } from 'node:url';
 import { run } from '../src/process.js';
 
 const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+test('preview excludes a selected host file expressed with a quoted home prefix', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'auditctl-home-config-'));
+  try {
+    await writeFile(join(directory, 'private-hosts.json'), '{"hosts":{}}');
+    await writeFile(join(directory, 'source.txt'), 'fixture');
+    const result = JSON.parse(await run(process.execPath, [cli, 'preview', directory, '--hosts-file', '~/private-hosts.json', '--json'],
+      { env: { ...process.env, HOME: directory } }));
+    assert.deepEqual(result.files.map(file => file.path), ['source.txt']);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
 test('linked command works and run dry-run needs neither host nor credentials', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'auditctl-cli-'));
   try {
@@ -17,6 +28,9 @@ test('linked command works and run dry-run needs neither host nor credentials', 
     const source = join(directory, 'source');
     await mkdir(source);
     await writeFile(join(source, 'fixture.txt'), 'fixture');
+    for (const args of [['--profile', 'invalid'], ['--timeout', '0'], ['--model', '']]) {
+      await assert.rejects(run(process.execPath, [entry, 'run', source, '--dry-run', ...args]));
+    }
     assert.match(await run(process.execPath, [entry, 'run', source, '--dry-run']), /no VM connection or model request/);
     await assert.rejects(run(process.execPath, [entry, 'cancel', 'run-' + '1'.repeat(32), '--dry-run']), /not cancel/);
   } finally { await rm(directory, { recursive: true, force: true }); }

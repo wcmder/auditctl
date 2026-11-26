@@ -50,3 +50,14 @@ test('password input does not echo and restores terminal state', async () => {
   assert.equal(input.isRaw, false);
   assert.ok(!displayed.includes('fixtur'));
 });
+
+test('password input preserves UTF-8 characters split between terminal reads', async () => {
+  const input = new PassThrough(); input.isTTY = true; input.setRawMode = () => {};
+  const output = new PassThrough();
+  const pending = promptPassword(input, output);
+  const bytes = Buffer.from('fixture-🔑');
+  input.write(bytes.subarray(0, bytes.length - 2));
+  input.write(bytes.subarray(bytes.length - 2));
+  input.write('\r');
+  assert.equal(await pending, 'fixture-🔑');
+});

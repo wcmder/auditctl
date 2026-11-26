@@ -2,6 +2,7 @@ import { createServer } from 'node:net';
 import { mkdtemp, chmod, writeFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 
 export function validatePassword(password) {
   if (!password || /[\r\n\0]/.test(password)) throw new Error('Password must be nonempty and contain no newline or NUL');
@@ -13,6 +14,7 @@ export function promptPassword(input = process.stdin, output = process.stderr) {
   return new Promise((resolve, reject) => {
     const wasRaw = input.isRaw;
     let secret = '';
+    const decoder = new StringDecoder('utf8');
     const finish = error => {
       input.off('data', onData);
       input.off('end', onEnd);
@@ -24,7 +26,7 @@ export function promptPassword(input = process.stdin, output = process.stderr) {
     };
     const onEnd = () => finish(new Error('Password entry ended'));
     const onData = chunk => {
-      for (const character of chunk.toString('utf8')) {
+      for (const character of decoder.write(chunk)) {
         if (character === '\u0003' || character === '\u0004') { finish(new Error('Password entry cancelled')); return; }
         if (character === '\r' || character === '\n') { finish(); return; }
         if (character === '\u007f' || character === '\b') secret = [...secret].slice(0, -1).join('');

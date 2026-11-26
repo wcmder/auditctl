@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { validateHost, defaultHostsFile, loadHost } from '../src/config.js';
+import { validateHost, defaultHostsFile, resolveHostsFile, loadHost } from '../src/config.js';
+import { homedir } from 'node:os';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +13,10 @@ import { keyringRequest } from '../src/keyring.js';
 const host = { hostname: '203.0.113.10', username: 'auditor', keyring_service: 'auditctl', auth_type: 'ssh-key' };
 test('defaults to hosts.json in the current working directory', () => {
   assert.equal(defaultHostsFile(), join(process.cwd(), 'hosts.json'));
+});
+test('host file expansion is shared by configuration loading and snapshot exclusions', () => {
+  assert.equal(resolveHostsFile('~/audit-hosts.json'), join(homedir(), 'audit-hosts.json'));
+  assert.throws(() => validateHost('vm', { hosts: { vm: { ...host, credentialRef: 'legacy' } } }), /credentialRef/);
 });
 test('explicit hosts-file overrides the default configuration', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'auditctl-config-'));

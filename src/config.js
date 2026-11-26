@@ -1,8 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 export const defaultHostsFile = () => join(process.cwd(), 'hosts.json');
+export const resolveHostsFile = (file = defaultHostsFile()) => resolve(file.startsWith('~/') ? join(homedir(), file.slice(2)) : file);
 
 export function validateHost(name, config) {
   if (!/^[a-zA-Z0-9_-]+$/.test(name)) throw new Error('Invalid host alias');
@@ -13,6 +14,7 @@ export function validateHost(name, config) {
   const port = host.port ?? 22;
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid SSH port');
   if ('auth' in host) throw new Error('Replace the auth object with auth_type and keyring_service');
+  if ('credentialRef' in host) throw new Error('Remove credentialRef; use keyring_service and username');
   if (!['ssh-key', 'password'].includes(host.auth_type)) throw new Error('Expected auth_type to be ssh-key or password');
   if ('keyring_username' in host) throw new Error('Remove keyring_username; the Keychain account always uses username');
   const service = host.keyring_service;
@@ -21,6 +23,5 @@ export function validateHost(name, config) {
 }
 
 export async function loadHost(name, file = defaultHostsFile()) {
-  const expanded = file.startsWith('~/') ? join(homedir(), file.slice(2)) : file;
-  return validateHost(name, JSON.parse(await readFile(expanded, 'utf8')));
+  return validateHost(name, JSON.parse(await readFile(resolveHostsFile(file), 'utf8')));
 }

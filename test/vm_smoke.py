@@ -36,6 +36,10 @@ def run_vm_smoke(worker, lock):
 
     try:
         fork_probe = '''import os,signal,time,json
+fds=[os.open('/dev/null',os.O_RDONLY) for _ in range(90)]
+for fd in fds: os.close(fd)
+with open('/scratch/large-fixture','wb') as stream: stream.truncate(9*1024*1024)
+assert os.stat('/scratch/large-fixture').st_size==9*1024*1024
 children=[];blocked=False
 try:
  for index in range(70):
@@ -183,7 +187,8 @@ time.sleep(90)
                 'parallel_agents': parallel_result['agents'], 'running_cancel': 'passed', 'queued_cancel': 'passed',
                 'failed_service_recovery': 'passed', 'fetch_incomplete': 'passed', 'failure_retention': 'passed',
                 'checkpoint_resume': 'passed', 'normal_exit_cleanup': 'passed',
-                'sandbox_under_controller_load': 'passed', 'sandbox_process_limit': 'passed', 'model_requests': 0}
+                'sandbox_under_controller_load': 'passed', 'sandbox_process_limit': 'passed',
+                'sandbox_large_file_and_descriptors': 'passed', 'model_requests': 0}
     finally:
         for unit in units:
             worker.bounded_process(['/usr/bin/systemctl', '--user', 'stop', unit], env=worker.systemd_env(), seconds=20)

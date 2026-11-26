@@ -11,6 +11,15 @@ spec.loader.exec_module(snapshot)
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_large_source_file_uses_total_workspace_budget_without_per_file_cap(self):
+        data = b'x' * (5 * 1024 * 1024)
+        (self.root / 'large.txt').write_bytes(data)
+        result = snapshot.snapshot(self.root)
+        self.assertEqual(result['manifest']['files'][0]['bytes'], len(data))
+        self.assertIsNone(result['manifest']['limits']['max_file_bytes'])
+        with self.assertRaisesRegex(ValueError, 'total size budget'):
+            snapshot.snapshot(self.root, max_workspace_mib=4)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)

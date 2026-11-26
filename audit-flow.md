@@ -109,6 +109,8 @@ The local CLI:
 
 The request contains the snapshot, manifest, run options, and runtime lock. File contents are base64 encoded inside JSON. The current trusted worker code is delivered through a compressed SSH launcher, so new runs use the code from this checkout.
 
+There is no independent source-file size cap. Each selected file must fit within the remaining workspace budget: 64 MiB total by default, configurable up to 128 MiB, with at most 10,000 files. The VM applies the same total budget to upload and source reads. Large text files remain paginated for agents; their size does not bypass scratch capacity, captured-output bounds, or upstream validator constraints.
+
 The private SSH key authenticates locally through an isolated SSH agent. It is not included in the workspace upload. Local edits after snapshot creation do not change the uploaded bytes.
 
 ## 5. The VM verifies and stores the upload
@@ -264,7 +266,7 @@ Worker returns bounded stdout and exit/blocker information
 Scratch disappears; minimal check evidence is logged
 ```
 
-Each check has external networking disabled, an allowlisted environment, no mounted host home or credentials, 64 MiB scratch space, a 30-second wall limit, 20 CPU seconds, 768 MiB virtual address space per process, a 64-process limit for the sandbox user namespace, 64 file descriptors, and an 8 MiB per-file limit. The process limit is applied after entering the sandbox user namespace, so host-side controller threads do not consume that namespace's allowance or block its creation. Aggregate job cgroups apply as well.
+Each check has external networking disabled, an allowlisted environment, no mounted host home or credentials, 64 MiB scratch space, a 30-second wall limit, 20 CPU seconds, 768 MiB virtual address space per process, a 64-process limit for the sandbox user namespace. auditctl does not set a descriptor or individual-file size cap; inherited OS limits and scratch capacity still apply. The process limit is applied after entering the sandbox user namespace, so host-side controller threads do not consume that namespace's allowance or block its creation. Aggregate job cgroups apply as well.
 
 The agent can create a disposable copy under `/scratch` when a build must write beside source. It cannot download dependencies. Source files, retained reports, other agents' controller directories, and credentials are not writable or exposed as writable mounts to target code.
 
@@ -272,7 +274,7 @@ The worker logs the agent identity, command, exit status, and bounded stdout in 
 
 ## 11. The coordinator writes reports through the worker
 
-Only the coordinator can call `write_report`. The Python bridge bounds the content and writes the approved filename atomically. It accepts these seven shared files:
+Only the coordinator can call `write_report`. The Python bridge writes the approved filename atomically, with no auditctl report-size cap. Report reads are paginated, and the coordinator follows continuation offsets through the whole report. It accepts these seven shared files:
 
 | File | Purpose |
 | --- | --- |
@@ -284,7 +286,7 @@ Only the coordinator can call `write_report`. The Python bridge bounds the conte
 | `FINDINGS-DETAIL.md` | Detailed finding evidence and remediation. |
 | `NEEDS-VALIDATION.md` | Source-grounded hypotheses blocked by missing facts or safe execution capability. |
 
-The coordinator can call `validate_reports` while working and correct errors. Delegated agents return evidence in their replies; shared report writes are enforced as a coordinator-only capability.
+The pinned Cloudflare findings and coverage validators retain their own 5 MiB structured JSON input limits and schema/collection bounds; removing auditctl report/download caps does not alter those installed scripts. The coordinator can call `validate_reports` while working and correct errors. Delegated agents return evidence in their replies; shared report writes are enforced as a coordinator-only capability.
 
 ## 12. The worker independently checks completion
 
@@ -321,13 +323,13 @@ A run status and a finding verdict describe different things:
 
 By default, the Mac polls status approximately every 10 seconds and displays progress approximately every 30 seconds. Progress includes elapsed time, running and completed assignments, failed assignments, distinct source files read, report files written, and the most recent tool activity. These are activity counters, not a completion percentage: a read may cover only part of a file, and a written report may still be a draft. A quiet interval can mean the model is reasoning or waiting for a response. The VM job runs independently of each SSH connection.
 
-When the run becomes `completed`, `incomplete`, or `cancelled`, the CLI requests the result bundle. The worker returns allowlisted report/diagnostic files with SHA-256 hashes. The local CLI verifies filenames, hashes, sizes, run identity, and completion validation before writing a new result directory:
+When the run becomes `completed`, `incomplete`, or `cancelled`, the CLI requests the result bundle. The worker returns allowlisted report/diagnostic files with SHA-256 hashes. The local CLI verifies filenames, hashes, run identity, and completion validation before writing a new result directory:
 
 ```text
 audit-results/<run-id>/
 ```
 
-Downloads reject symlinked output directories and refuse to overwrite existing directories. Private controller directories and the complete uploaded source are not included in the normal result bundle.
+Downloads have no auditctl per-file or total bundle size cap. The SSH fetch response is not subject to the ordinary command-output byte ceiling. Result transfer currently buffers JSON/base64 data in memory. Downloads reject symlinked output directories and refuse to overwrite existing directories. Private controller directories and the complete uploaded source are not included in the normal result bundle.
 
 Event logs are normally saved after the coordinator session ends; early cancellation or abrupt worker termination may leave no event file. They retain a bounded tail and indicate truncation in job metadata. Read receipts and assignment evidence are recorded separately. Remote result archives remain on the VM until explicitly removed; automatic expiration and reconciliation between different run IDs are not implemented.
 

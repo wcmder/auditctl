@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix='auditctl-sandbox-tests-') as temporary:
  '--dir','/dev','--dev-bind','/dev/null','/dev/null','--dev-bind','/dev/zero','/dev/zero','--dev-bind','/dev/urandom','/dev/urandom',
  '--proc','/proc','--remount-ro','/proc','--size','134217728','--tmpfs','/scratch','--symlink','/scratch/tmp','/tmp','--remount-ro','/',
  '--setenv','PATH','/toolchain/bin:/usr/bin:/bin','--setenv','HOME','/scratch/home','--setenv','TMPDIR','/scratch/tmp','--setenv','LANG','C.UTF-8',
- '--','/usr/bin/prlimit','--nproc=64','--as=17179869184','--cpu=45','--nofile=128','--fsize=8388608','--core=0',
+ '--','/usr/bin/prlimit','--nproc=64','--as=17179869184','--cpu=45','--core=0',
  '--','/bin/sh','-c','mkdir -p /scratch/home /scratch/tmp /scratch/project; cp -R /source/. /scratch/project; cd /scratch/project; node --test --test-concurrency=1']
  runtime='/run/user/'+str(os.getuid())
  env={'PATH':'/usr/bin:/bin','HOME':str(pathlib.Path.home()),'XDG_RUNTIME_DIR':runtime,'DBUS_SESSION_BUS_ADDRESS':'unix:path='+runtime+'/bus'}

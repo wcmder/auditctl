@@ -6,6 +6,7 @@ import { run } from './process.js';
 import { withSSH } from './ssh.js';
 import { runtimeLock } from './runtime-lock.js';
 import { deflateSync } from 'node:zlib';
+import { resolveHostsFile } from './config.js';
 
 const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
 export const validRunId = id => /^run-[0-9a-f]{32}$/.test(id);
@@ -16,13 +17,23 @@ export function resourceOptions(options = {}) {
   if (!Number.isInteger(maxConcurrentAgents) || maxConcurrentAgents < 1 || maxConcurrentAgents > 8) throw new Error('--max-concurrent-agents must be an integer between 1 and 8');
   return { memory_mib: memoryMib, max_concurrent_agents: maxConcurrentAgents };
 }
+export function runOptions(options = {}) {
+  const resources = resourceOptions(options);
+  const profile = options.profile ?? 'standard';
+  if (!['quick', 'standard', 'deep'].includes(profile)) throw new Error('Profile must be quick, standard or deep');
+  const timeout = Number(options.timeout ?? 1800);
+  if (!Number.isInteger(timeout) || timeout < 60 || timeout > 14400) throw new Error('Timeout must be 60–14400 seconds');
+  const model = options.model;
+  if (model !== undefined && (typeof model !== 'string' || !model || model.length > 200 || /\s|[\x00-\x1f\x7f]/u.test(model))) throw new Error('--model must be a nonempty model ID without whitespace');
+  return { ...resources, profile, timeout_seconds: timeout, ...(model !== undefined ? { model } : {}) };
+}
 const DOWNLOAD_NAMES = new Set(['run-metadata.json', 'architecture.md', 'coverage-ledger.json', 'findings.json', 'REPORT.md', 'FINDINGS-DETAIL.md', 'NEEDS-VALIDATION.md', 'job.json', 'manifest.json', 'runtime-lock.json', 'audit-evidence.json', 'validation.json', 'events.jsonl', 'checks.jsonl', 'checkpoint.json']);
 
 export async function snapshotWorkspace(workspace, { includeData = true, hostsFile = 'hosts.json', output, maxWorkspaceMib = 64 } = {}) {
   const limit = Number(maxWorkspaceMib);
   if (!Number.isInteger(limit) || limit < 1 || limit > 128) throw new Error('--max-workspace-mib must be an integer between 1 and 128');
   const root = resolve(workspace);
-  const exclusions = [relative(root, resolve(hostsFile))];
+  const exclusions = [relative(root, resolveHostsFile(hostsFile))];
   if (output && !relative(root, resolve(output)).startsWith('..')) {
     throw new Error('Choose an output directory outside the audited workspace, or use the default audit-results directory');
   }
@@ -38,7 +49,7 @@ export async function remoteRequest(host, request) {
   const code = await readFile(new URL('../worker/audit_worker.py', import.meta.url), 'utf8');
   const encoded = deflateSync(Buffer.from(code)).toString('base64');
   const launcher = `import base64,zlib\nCODE=zlib.decompress(base64.b64decode('${encoded}')).decode('utf8')\nexec(compile(CODE,'<auditctl-worker>','exec'))`;
-  const output = await withSSH(host, execute => execute.request(`python3 -c ${quote(launcher)}`, JSON.stringify({ ...request, runtime_lock: runtimeLock })));
+  const output = await withSSH(host, execute => execute.request(`python3 -c ${quote(launcher)}`, JSON.stringify({ ...request, runtime_lock: runtimeLock }), request.action === 'fetch' ? { maxOutput: Infinity } : {}));
   let response;
   try { response = JSON.parse(output); }
   catch { throw new Error('VM returned an invalid worker response'); }
@@ -51,14 +62,11 @@ export async function saveResults(result, destination) {
   if (!['completed', 'incomplete', 'cancelled'].includes(result.job.status)) throw new Error('Results are not in a terminal state');
   // Validate the complete response before creating anything on disk.
   const seen = new Set();
-  let total = 0;
   const entries = result.files.map(file => {
     if (!DOWNLOAD_NAMES.has(file.name) || seen.has(file.name)) throw new Error('Unsafe or duplicate result filename');
     seen.add(file.name);
     if (typeof file.data !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(file.data)) throw new Error('Invalid result encoding');
     const data = Buffer.from(file.data, 'base64');
-    total += data.length;
-    if (data.length > 8 * 1024 * 1024 || total > 56 * 1024 * 1024) throw new Error('Result size limit exceeded');
     if (createHash('sha256').update(data).digest('hex') !== file.sha256) throw new Error('Result checksum mismatch');
     return { name: file.name, data };
   });
@@ -107,11 +115,8 @@ export function formatProgress(job, now = Date.now()) {
 }
 
 export async function runAudit(host, workspace, options = {}) {
-  const resources = resourceOptions(options);
-  const profile = options.profile ?? 'standard';
-  if (!['quick', 'standard', 'deep'].includes(profile)) throw new Error('Profile must be quick, standard or deep');
-  const timeout = Number(options.timeout ?? 1800);
-  if (!Number.isInteger(timeout) || timeout < 60 || timeout > 14400) throw new Error('Timeout must be 60–14400 seconds');
+  const resources = runOptions(options);
+  const { profile, timeout_seconds: timeout } = resources;
   const snapshot = await snapshotWorkspace(workspace, { hostsFile: options.hostsFile, output: options.output, maxWorkspaceMib: options.maxWorkspaceMib });
   if (!snapshot.manifest.files.length) throw new Error('Workspace contains no eligible files');
   const runId = 'run-' + randomUUID().replaceAll('-', '');

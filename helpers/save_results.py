@@ -22,7 +22,7 @@ def save(request):
             raise ValueError('Unsafe result filename')
         seen.add(item['name'])
         data = base64.b64decode(item['data'], validate=True)
-        if len(data) > 8 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != item['sha256']:
+        if hashlib.sha256(data).hexdigest() != item['sha256']:
             raise ValueError('Invalid result content')
         entries.append((item['name'], data))
     fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
