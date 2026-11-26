@@ -445,6 +445,8 @@ def text_page(data, args):
         column = 0
     more = offset < len(lines)
     return {'text': ''.join(chunks), 'start_line': start_offset + 1, 'start_column': start_column,
+            'start_character': sum(map(len, lines[:start_offset])) + start_column,
+            'end_character': sum(map(len, lines[:offset])) + column,
             'total_lines': len(lines), 'truncated': more, 'next_offset': offset if more else None,
             'next_column': column if more else None}
 
@@ -459,13 +461,23 @@ def record_read(path, role, relative, page):
         receipts = json.loads(target.read_text()) if target.exists() else {}
         ranges = receipts.setdefault(relative, [])
         ranges.append({'first_line': page['start_line'],
+            'characters': [[page['start_character'], page['end_character']]],
             'last_line': (page['next_offset'] + (1 if page['next_column'] else 0)) if page['next_offset'] is not None else page['total_lines']})
         merged = []
         for interval in sorted(ranges, key=lambda value: value['first_line']):
             if merged and interval['first_line'] <= merged[-1]['last_line'] + 1:
                 merged[-1]['last_line'] = max(merged[-1]['last_line'], interval['last_line'])
+                merged[-1].setdefault('characters', []).extend(interval.get('characters', []))
             else:
                 merged.append(interval)
+        for interval in merged:
+            characters = []
+            for first, last in sorted(interval.get('characters', [])):
+                if characters and first <= characters[-1][1]:
+                    characters[-1][1] = max(characters[-1][1], last)
+                else:
+                    characters.append([first, last])
+            interval['characters'] = characters
         receipts[relative] = merged
         atomic_json(target, receipts)
 
@@ -619,8 +631,8 @@ def run_delegate(path, args):
     remaining = max(1, int(state(path)['timeout_seconds'] - (time.time() - state(path).get('started_at', time.time()))))
     result = bounded_process(cli, cwd=path / 'control', env={'HOME': str(Path.home()), 'PATH': PATH_ENV}, input_data=prompt.encode(),
                              seconds=min(remaining, 600), limit=2 * 1024 * 1024 - 4096, output_policy='tail')
-    if result['exit_code'] or result['blocker']:
-        failure = model_failure(result)
+    failure = model_failure(result) if result['exit_code'] or result['blocker'] else transport_failure(result['output'])
+    if failure:
         assignment.update(status='failed', reason=str(failure), reason_code=failure.code)
         atomic_json(directory / 'assignment.json', assignment)
         return {'agent_id': agent_id, 'blocker': str(failure), 'reason_code': failure.code}
@@ -841,12 +853,24 @@ def pending_coverage(path):
 def coverage_progress(path, work):
     evidence = [{key: a.get(key) for key in ('agent_id', 'purpose', 'status', 'reply_sha256', 'record_sha256')}
                 for a in assignments(path).values() if a.get('status') in ('completed', 'failed')]
-    return record_hash({'work': work, 'evidence': sorted(evidence, key=lambda a: str(a['agent_id']))})
+    # Compare evidence, not timestamps, log length, or prose rewrites. Repeated
+    # reads merge to the same character ranges; repeated checks count only once.
+    with job_lock(path):
+        reads = {entry.name: json.loads(read_regular(path / 'control', entry.name))
+                 for entry in (path / 'control').glob('reads-*.json')}
+        try:
+            checks = {record_hash({key: check.get(key) for key in ('command', 'exit_code', 'output', 'blocker')})
+                      for line in read_regular(path, 'checks.jsonl').splitlines() if line.strip()
+                      for check in [json.loads(line)]}
+        except FileNotFoundError:
+            checks = set()
+    return record_hash({'work': work, 'evidence': sorted(evidence, key=lambda a: str(a['agent_id'])),
+                        'reads': reads, 'checks': sorted(checks)})
 
 
 def blocking_agent_failure(path):
     codes = {'model_policy_block', 'daybreak_auth_required', 'codex_auth_revoked', 'daybreak_model_unavailable',
-             'model_error', 'codex_exit', 'wall_clock_limit', 'output_limit'}
+             'model_error', 'codex_exit', 'wall_clock_limit', 'output_limit', 'mcp_transport_closed'}
     attempt = state(path).get('attempt', 0)
     for agent_id, assignment in assignments(path).items():
         if assignment.get('attempt', 0) == attempt and assignment.get('status') == 'failed' and assignment.get('reason_code') in codes:

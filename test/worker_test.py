@@ -16,6 +16,104 @@ spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
+    def test_delegated_transport_failure_blocks_work_until_explicit_resume(self):
+        path, request = self.upload()
+        event = json.dumps({'item': {'type': 'mcp_tool_call', 'server': 'auditctl',
+                                   'tool': 'read_source', 'error': {'message': 'Transport closed'}}})
+        def fake_process(command, **kwargs):
+            Path(command[command.index('--output-last-message') + 1]).write_text('Tool connection failed.')
+            return {'exit_code': 0, 'output': event, 'blocker': None}
+        with patch.object(worker, 'bounded_process', side_effect=fake_process):
+            result = worker.tool_call(path, 'delegate', {'purpose': 'hunter', 'task': 'fixed fixture'})
+        self.assertEqual(result['reason_code'], 'mcp_transport_closed')
+        self.assertIn('read_source', result['blocker'])
+        self.assertEqual(worker.assignments(path)[result['agent_id']]['status'], 'failed')
+        for tool, args in [('delegate', {'purpose': 'hunter', 'task': 'must not run'}),
+                           ('read_source', {'path': 'src/example.txt'}), ('sandbox_exec', {'command': 'true'})]:
+            with self.assertRaises(worker.AuditFailure): worker.tool_call(path, tool, args)
+        worker.incomplete(path, result['blocker']); worker.update(path, reason_code=result['reason_code'])
+        worker.finalize_stopped_run(path)
+        worker.prepare_resume(path, {'runtime_lock': request['runtime_lock']})
+        self.assertIsNone(worker.blocking_agent_failure(path))
+        self.assertEqual(worker.tool_call(path, 'read_source', {'path': 'src/example.txt'})['text'], 'fixture source')
+
+    def test_valid_delegate_can_quote_transport_closed_source_text(self):
+        path, _ = self.upload()
+        output = json.dumps({'item': {'type': 'mcp_tool_call', 'server': 'auditctl',
+                                      'tool': 'read_source', 'result': {'text': 'Transport closed'}}})
+        def fake_process(command, **kwargs):
+            Path(command[command.index('--output-last-message') + 1]).write_text('Valid fixed response.')
+            return {'exit_code': 0, 'output': output, 'blocker': None}
+        with patch.object(worker, 'bounded_process', side_effect=fake_process):
+            result = worker.tool_call(path, 'delegate', {'purpose': 'hunter', 'task': 'fixed fixture'})
+        self.assertEqual(result['response'], 'Valid fixed response.')
+        self.assertEqual(worker.assignments(path)[result['agent_id']]['status'], 'completed')
+
+    def test_delegated_transport_failure_prevents_coordinator_continuation(self):
+        path, _ = self.upload()
+        worker.atomic_json(path / 'reports' / 'coverage-ledger.json',
+                           [{'coverage_id': 'local', 'status': 'deferred', 'starting_paths': ['src/example.txt']}])
+        calls = []
+        def fake_process(command, **kwargs):
+            calls.append(command)
+            agent = self.add_agent(path, 'hunter', 1)
+            assignment = worker.assignments(path)[agent]
+            assignment.update(status='failed', reason='Transport closed', reason_code='mcp_transport_closed')
+            worker.atomic_json(path / 'control' / 'agents' / agent / 'assignment.json', assignment)
+            return {'exit_code': 0, 'output': '', 'blocker': None}
+        with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'), patch.object(worker, 'bounded_process', side_effect=fake_process):
+            worker.audit_job(path)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(worker.state(path)['reason_code'], 'mcp_transport_closed')
+
+    def test_continuation_counts_new_evidence_but_stalls_on_duplicates(self):
+        path, _ = self.upload()
+        worker.atomic_json(path / 'reports' / 'coverage-ledger.json',
+                           [{'coverage_id': 'local', 'status': 'deferred', 'starting_paths': ['src/example.txt']}])
+        calls = []
+        def fake_process(command, **kwargs):
+            calls.append(kwargs['seconds'])
+            if len(calls) >= 2:
+                worker.tool_call(path, 'read_source', {'path': 'src/example.txt'})
+                with patch.object(worker, 'sandbox_check', return_value={'exit_code': 0, 'output': 'fixed evidence', 'blocker': None, 'timestamp': len(calls)}):
+                    worker.tool_call(path, 'sandbox_exec', {'command': 'printf fixture'})
+            return {'exit_code': 0, 'output': '', 'blocker': None}
+        with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'), patch.object(worker, 'validate_reports', return_value={'valid': False, 'errors': ['unfinished']}), patch.object(worker, 'bounded_process', side_effect=fake_process):
+            worker.audit_job(path)
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(all(a >= b for a, b in zip(calls, calls[1:])))
+        self.assertEqual(worker.state(path)['reason_code'], 'coverage_stalled')
+
+    def test_progress_counts_unique_read_ranges_and_check_evidence(self):
+        path, request = self.upload()
+        work = [{'coverage_id': 'local', 'status': 'deferred'}]
+        before = worker.coverage_progress(path, work)
+        worker.tool_call(path, 'read_source', {'path': 'src/example.txt'})
+        read = worker.coverage_progress(path, work)
+        self.assertNotEqual(before, read)
+        worker.tool_call(path, 'read_source', {'path': 'src/example.txt'})
+        self.assertEqual(worker.coverage_progress(path, work), read)
+        for output in ('first evidence', 'second evidence'):
+            with patch.object(worker, 'sandbox_check', return_value={'exit_code': 0, 'output': output, 'blocker': None}):
+                worker.tool_call(path, 'sandbox_exec', {'command': 'fixed check'})
+            after = worker.coverage_progress(path, work)
+            self.assertNotEqual(read, after)
+            with patch.object(worker, 'sandbox_check', return_value={'exit_code': 0, 'output': output, 'blocker': None, 'timestamp': 999}):
+                worker.tool_call(path, 'sandbox_exec', {'command': 'fixed check'})
+            self.assertEqual(worker.coverage_progress(path, work), after)
+            read = after
+        worker.tool_call(path, 'write_report', {'name': 'REPORT.md', 'content': 'prose-only change'})
+        self.assertEqual(worker.coverage_progress(path, work), read)
+        worker.incomplete(path, 'fixed interruption')
+        worker.finalize_stopped_run(path)
+        evidence = json.loads(worker.read_regular(path, 'audit-evidence.json'))
+        ranges = evidence['source_reads']['coordinator']['src/example.txt'][0]['characters']
+        self.assertEqual(ranges, [[0, len('fixture source')]])
+        worker.prepare_resume(path, {'runtime_lock': request['runtime_lock']})
+        self.assertEqual(worker.coverage_progress(path, work), read)
+        worker.tool_call(path, 'read_source', {'path': 'src/example.txt'})
+        self.assertEqual(worker.coverage_progress(path, work), read)
+
     def test_standard_continues_past_two_waves_and_reuses_existing_evidence(self):
         path, _ = self.upload(); self.fixture_reports(path)
         worker.update(path, events_truncated=True)
@@ -147,6 +245,12 @@ class WorkerTests(unittest.TestCase):
         first = worker.tool_call(path, 'read_source', {'path': 'large.txt'})
         self.assertEqual(len(first['text']), 4000)
         self.assertTrue(first['truncated'])
+        initial_progress = worker.coverage_progress(path, [])
+        worker.tool_call(path, 'read_source', {'path': 'large.txt', 'column': first['next_column']})
+        next_progress = worker.coverage_progress(path, [])
+        self.assertNotEqual(initial_progress, next_progress)
+        worker.tool_call(path, 'read_source', {'path': 'large.txt', 'column': 1000})
+        self.assertEqual(next_progress, worker.coverage_progress(path, []))
         last = worker.tool_call(path, 'read_source', {'path': 'large.txt', 'column': len(data) - 1000})
         self.assertEqual(last['text'], 'x' * 1000)
         self.assertFalse(last['truncated'])
