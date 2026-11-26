@@ -176,7 +176,7 @@ Each new run defaults to **4096 MiB (4 GiB) total job memory** and **up to three
 
 ```bash
 auditctl run /path/to/project --host audit-vm --profile standard \
-  --memory-mib 4096 --max-concurrent-agents 3
+  --model gpt-6-sol --memory-mib 4096 --max-concurrent-agents 3
 ```
 
 `--memory-mib` accepts integers from 512 to 65536; `--max-concurrent-agents` accepts 1 to 8. Memory covers the entire job, not each agent. The coordinator uses `delegate_batch` to run independent assignments concurrently and `delegate` for individual tasks. Worker-held process locks enforce the concurrency ceiling; dependent review stages still wait for their inputs. Set concurrency to 1 for sequential delegation. More concurrency can overlap model requests but shares the job's CPU and memory limits. Settings are recorded in `job.json` and apply to new runs; existing jobs retain their settings.
@@ -184,6 +184,32 @@ auditctl run /path/to/project --host audit-vm --profile standard \
 The CLI creates one in-memory snapshot, hashes every file, uploads it over SSH into a fresh run directory, and verifies it on the VM. Local edits after snapshot creation do not change that upload. The trusted worker is uploaded automatically. Worker code updates take effect on new runs. If `runtime-lock.json` changes, rerun bootstrap (and provisioning when the Node version changes) to install the newly pinned tools.
 
 The command prints the run ID, polls status, then downloads results to `./audit-results/<run-id>/`. A completed job has passed the skill's findings and coverage validators, source integrity checks, and worker consistency checks. Finding files and line numbers must exist in the snapshot; fingerprints must link to coverage units; covered paths must have actual read receipts; and verification must come from real independent agent assignments. Final records are bound to verifier-approved record hashes. `audit-evidence.json` contains the trusted assignment receipts, while `runtime-lock.json` records the pinned tools. These checks do not prove every security claim correct; review the report and evidence.
+
+### Choose a model with `--model`
+
+Use `--model MODEL_ID` (not `--mode`) to select the model for both the coordinator and delegated agents:
+
+```bash
+auditctl run ../sdn/versa --host audit-vm --profile standard \
+  --model gpt-6-sol --timeout 7200
+```
+
+Use the exact model ID, including the `gpt-` prefix; `gtp-6-sol` is a typo. Without `--model`, Codex selects its default, which may be incompatible with your Daybreak access. auditctl does not automatically switch models or turn off Daybreak. Resume preserves the original model; changing it requires a new run.
+
+#### Daybreak Blue model guidance
+
+Checked November 25, 2026. OpenAI documents reduced refusals under Daybreak Blue for these mainline models. This describes Daybreak behavior, not guaranteed availability in every Codex account or login method. See the [Daybreak overview and model behavior table](https://help.openai.com/en/articles/20001258-openai-daybreak-trusted-access-for-cyber-overview).
+
+| Model | Model ID for `--model` | Daybreak Blue behavior |
+| --- | --- | --- |
+| GPT-6 Sol | `gpt-6-sol` | Reduced refusals with approved and enabled access. |
+| GPT-6 Luna | `gpt-6-luna` | Reduced refusals with approved and enabled access. |
+| GPT-5.6 Sol | `gpt-5.6-sol` | Earlier supported mainline model with reduced refusals. |
+| GPT-5.5 | `gpt-5.5` | Earlier supported mainline model with reduced refusals. |
+
+GPT-6.2 Sol and Astra use standard safeguards with Blue; reduced refusals require Red approval. GPT-6.1 Sol, Terra, and Astra also require a Red-approved workspace or organization for reduced refusals. Cyber-specialized models are not included with Blue alone. [Model access troubleshooting](https://help.openai.com/en/articles/20001259-troubleshooting-openai-daybreak).
+
+Use a model included in your approval and supported by the VM's Codex authentication method. If Codex reports that Daybreak is unavailable for a model, or that a model is unsupported with ChatGPT sign-in, select an approved compatible model explicitly. Model IDs are listed in OpenAI's [model catalog](https://developers.openai.com/api/docs/models/all); catalog presence does not grant Codex access.
 
 ### Choose an audit profile
 
