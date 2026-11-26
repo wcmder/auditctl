@@ -1,56 +1,79 @@
-# Workspace compliance check
+# Complete workspace compliance check
 
-Review date: November 25, 2026. Baseline: [structure.md](structure.md).
+Review date: November 25, 2026. Baseline: [structure.md](structure.md), including the user-directed removal of independent source-file, sandbox descriptor/per-file write, shared-report, and download-size caps.
 
-Subsequent user-directed policy changes removed the independent source-file cap, sandbox descriptor/per-file write caps, shared report cap, and result file/bundle caps. The historical 56 MiB correction below is superseded. Current execution retains workspace, scratch, memory, CPU, process, time, and upstream validator constraints; see structure.md for the current rules.
+**Result: no new confirmed code violation was identified against the reviewed baseline.** All executed checks passed. Some requirements remain source-reviewed or externally dependent, as detailed below; this is not an external regulatory certification, a guarantee of exhaustive vulnerability coverage, or proof of live Daybreak authorization.
 
-This is a source and behavioral review of this project's maintenance rules, not certification against an external security or regulatory standard. Scope includes all 33 JavaScript, Python, and Swift implementation/test files under `src/`, `helpers/`, `worker/`, `scripts/`, and `test/`, plus package metadata, runtime pins, host examples, ignore rules, and repository documentation. Private host configuration, credentials, and retained user audit results were not scanned as application source.
+## Reviewed revision and scope
 
-## Coverage by rule group
+- Reviewed code commit: `e03b1faf90515b47afcb5ef33b29863473471156`.
+- The workspace was clean when checks began and remained at that revision through verification. This pass changes this report only; application code was not modified.
+- Reviewed implementation/test inventory: **33 files** under the five code directories below, plus `package.json`, `runtime-lock.json`, `.gitignore`, host examples, and repository documentation.
+- Code inventory SHA-256: `61d76604671edc328c51644b9d900e339b90b2521166b40fdae180f49b1c0436`. Computed over sorted relative code paths, with each path and its file bytes separated by NUL bytes.
+- Private credentials, real host configuration, installed tools outside this repository, and retained user audit results were not treated as application source or copied into the regression sandbox.
 
-| Rule group | Review result and evidence |
+| Directory | Files | Scope |
+| --- | ---: | --- |
+| `src/` | 12 | CLI, option validation, configuration, credentials, SSH, subprocess handling, pipeline, runtime lock, bootstrap, provisioning. |
+| `helpers/` | 4 | Snapshot selection, safe local result writes, ASKPASS, macOS Keychain adapter. |
+| `worker/` | 1 | VM transport, lifecycle, model runtime, MCP, agents, sandbox, evidence, reports, checkpoints, retention and cleanup. |
+| `scripts/` | 2 | Isolated regression runner and fixed VM integration harness. |
+| `test/` | 14 | JS/Python regressions and model-free VM fixtures. |
+
+## Complete rule-group coverage
+
+“Checked” means source inspection supported by the applicable executed tests. It does not mean every prose requirement has a complete machine-verifiable proof.
+
+| Baseline group | Result | Evidence and qualifications |
+| --- | --- | --- |
+| 1. Component ownership | Checked | CLI dispatch, configuration/credentials, snapshot selection, result writes, and worker policy remain in their documented layers. No new public service or duplicated model runtime was introduced. |
+| 2. Repository/configuration | Checked | ES modules, package executable, standard-library implementation, current-directory host defaults, explicit path expansion, rejected obsolete credential fields, option validation, and planned-only private LLM labeling. |
+| 3. Credentials/connections | Source and fixture checks passed | Single-use password delivery, isolated SSH agents, host-key checks, forwarding restrictions, protected sudo input, cleanup and UTF-8 integrity have regression coverage. Actual macOS Security-framework access and a new live sign-in were not performed. |
+| 4. Selection/upload | Checked | Root/nested/inherited Git ignore behavior, tracked ignored files, hook/filter suppression, host-file exclusion, no-follow file reads, stable hashes, aggregate digest verification, duplicate rejection, workspace/file-count bounds and large source-file acceptance. |
+| 5. Model/skill/tools | Checked with external access excluded | Explicit model and Daybreak settings, disabled native tools, runtime inventory checks, stdin/stdout MCP, coordinator-only writes/delegation/checkpoints, and provider-error classification. VM readiness passed; live provider authorization remains unverified. |
+| 6. Agents/evidence | Checked | Atomic assignment publication, real process-held slots, four simultaneous fixture agents, independent role checks, immutable record hashes, actual source-read receipts, and coverage/verification regressions. Model review quality is not established by counts alone. |
+| 7. Sandbox/resources | Checked | Read-only source/toolchain, disposable scratch, no host home/credentials/network, whole-job limits, process limits inside the user namespace, bounded captured stdout, and process deadlines. Fixed VM probes demonstrated removed descriptor/per-file write caps without removing process limits. |
+| 8. Lifecycle/concurrency | Checked | Startup rollback, cancellation, orphan recovery, stale-observation protection, process completion after stdout closure, and download/resume serialization. |
+| 9. Reports/completion | Checked | Seven allowed shared artifacts, atomic writes, final source/schema/ledger/evidence checks, genuine verifier receipts, preserved incomplete reasons, and paginated report reads. A 9 MiB report survived the full saved-artifact lifecycle. |
+| 10. Checkpoints/cleanup | Checked | Evidence-before-seal ordering, retryable finalization, stopped-service checks, snapshot/worker/runtime/configuration binding, attempt archives, prior-work reuse, failure retention, successful cleanup and safe worker pruning. |
+| 11. Versions/testing | Checked; privileged installation excluded | Runtime pins, installed skill digest, readiness checks, isolated regressions and model-free integration fixtures passed. Provisioning was syntax/source checked, not applied to the VM. |
+| 12. Documentation | Checked | Current resource policy, passive skill/active-process distinction, component ownership, roadmap labeling, valid local links, balanced code fences, and absence of CLI command examples in `audit-flow.md`. |
+
+## Executed verification
+
+| Check | Observed result |
 | --- | --- |
-| Component ownership | Reviewed the CLI, local pipeline, credentials/SSH, helpers, VM worker, and test harnesses against their documented responsibilities. Runtime policy remains worker-owned. |
-| Repository/configuration | Corrected acceptance of obsolete credential references and inconsistent run-option validation. Confirmed the package executable and standard-library architecture; private LLM support remains planned. |
-| Credentials/connections | Reviewed Keychain stdin transport, password socket delivery, SSH host trust, isolated SSH agents, and sudo input. Corrected split UTF-8 handling for password input and subprocess text. Real Keychain operations were not performed. |
-| Selection/upload | Reviewed Git ignore selection, hook/filter suppression, exclusions, no-follow reads, upload bounds, and hashes. Corrected quoted home-path host-file exclusion and added aggregate snapshot-digest verification on the VM. |
-| Model/skill/tools | Reviewed explicit model/Daybreak propagation, native-tool restrictions, coordinator-only operations, and provider failure handling. VM readiness checks passed. Live provider authorization was not tested. |
-| Agents/evidence | Reviewed assignment publication, process-held concurrency slots, role boundaries, record hashes, source-read receipts, and independent-verifier requirements. Regression cases passed. |
-| Sandbox/resources | Reviewed environment and mount restrictions, namespace/process-limit placement, output bounds, scratch disposal, and cgroup checks. VM production sandbox health and resource probes passed; regression execution was independently sandboxed. |
-| Lifecycle/concurrency | Reviewed startup rollback, cancellation, orphan recovery, stale-state protection, and download/resume serialization. Regression cases passed. |
-| Reports/completion | Reviewed canonical filenames, atomic writes, source/ledger consistency, installed validator invocation, and incomplete-state handling. Tests passed; model-authored findings were not independently audited as part of this check. |
-| Checkpoints/cleanup | Reviewed sealing order, immutable configuration, source/evidence verification, attempt archives, retry behavior, failure retention, and successful cleanup. Regression cases passed. |
-| Versions/testing | Corrected bootstrap's permissive Node check to require the pinned version. Installed Codex, Node.js, skill revision/digest, and MCP readiness passed the VM check. No runtime upgrade or privileged provisioning was performed. |
-| Documentation | Checked current defaults, component boundaries, planned-feature labeling, and links. Detailed execution documentation remains free of CLI command examples. |
+| Isolated regression suite | **36 Node test groups passed**, including the Python regression suite; zero failures. |
+| Large source file | A 5 MiB file passed snapshot, upload, integrity verification and paged reads; a smaller total workspace budget still rejected it. |
+| Large report lifecycle | A 9 MiB report passed MCP submission, paged reading, incomplete-state preservation, checkpoint sealing, fetch and resume archiving. |
+| Download sizes | Files above 8 MiB and a decoded bundle above 56 MiB saved successfully with hash/path/overwrite protections. |
+| Fetch capture ceiling | Source inspection confirmed unlimited capture is selected only for fetch; an 81 MiB subprocess-capture regression passed. This was not an 81 MiB live model response. |
+| VM concurrency | Four independent delegated fixture processes overlapped in execution. |
+| VM memory configuration | Default kernel memory cap was `4294967296` bytes; a custom `2147483648`-byte cap also passed. |
+| VM aggregate controls | Zero swap, 256 tasks, and CPU quota `100000 100000` were reported by the kernel. |
+| Sandbox under controller load | Namespace startup succeeded with 70 idle controller threads; the previous process-limit placement reproduced its expected failure. |
+| Removed sandbox caps | A fixed check opened 90 descriptors and created a 9 MiB file. The 64-process namespace limit remained enforced. |
+| Cancellation/recovery | Running and queued cancellation, failed-service recovery, terminal result fetch, failure retention, normal-exit cleanup and explicit checkpoint resume passed. |
+| VM readiness | Production sandbox controls, installed Codex authentication status, pinned versions/digest, restricted native tools and the expected ten MCP tools passed. |
+| Static/repository checks | Python parsing, package contract, removed-cap checks, tracked-sensitive-path check, documentation links/fences, no-command flow document and `git diff --check` passed. |
 
-## Corrections made
+Regression execution had no external network or mounted host credentials, used disposable source/scratch directories, and ran with explicit memory, CPU, process, storage and time limits. VM integration checks used fixed dummy fixtures. **No model requests were made.** No credentials were rotated, no runtimes were upgraded, and no retained user run was deleted.
 
-| Issue | Correction |
-| --- | --- |
-| Dry runs accepted invalid profile/timeout settings that execution rejected. | A shared run-option validator now runs before both preview-only dry runs and actual execution. |
-| An explicitly empty model could silently select Codex's default. | Local and VM validation reject empty, malformed, or whitespace-bearing explicit model IDs. |
-| Obsolete top-level `credentialRef` was silently ignored. | Host validation rejects it with migration guidance. |
-| Configuration loading expanded `~/`, while snapshot exclusions did not. | Both use the same host-path resolver; a regression checks actual preview exclusion. |
-| Bootstrap accepted a sufficiently recent but unpinned Node installation. | Bootstrap now requires the exact version recorded in `runtime-lock.json`. |
-| Upload/source checks verified individual files without recomputing the manifest's aggregate snapshot digest. | The VM recomputes the digest during upload and subsequent source verification. |
-| The local result writer depended on its JS caller for the total download bound. | The Python writer now independently enforces the cumulative 56 MiB limit before creating output. |
-| Splitting a UTF-8 character across reads could corrupt password input or subprocess output. | Streaming decoders preserve characters across terminal, stdout, and stderr chunks. |
+## Current size-policy compliance
 
-## Verification performed
+- No independent source-file size cap; the total workspace budget remains 64 MiB by default, configurable up to 128 MiB, with at most 10,000 files.
+- No auditctl-imposed sandbox descriptor or individual-file write cap. Inherited OS limits and the 64 MiB scratch capacity remain applicable.
+- No auditctl byte cap on shared reports, evidence files, checkpoint artifacts, result files or result bundles. Artifact reads, MCP report submission, checkpoint/archive copying and SSH fetch capture do not reintroduce the removed caps.
+- Source/report pagination, per-check captured-output bounds, ordinary command-output bounds, model/context limits and application transport controls for other operations remain separate controls.
+- The pinned Cloudflare validators remain unchanged: each structured JSON input has its upstream 5 MiB limit and associated schema, collection and nesting constraints. These are not auditctl Markdown-report or download caps.
 
-- All **34 Node test groups passed** inside the isolated VM regression sandbox, including the Python regression suite.
-- Regression execution had no external network, no mounted host credentials, a disposable source copy, bounded scratch storage, and explicit CPU, memory, process, file-size, and wall-clock limits.
-- The VM readiness check passed production sandbox controls, pinned runtime/skill integrity, restricted native tools, and the ten-tool MCP bridge.
-- The VM resource probe reported 4 GiB memory, zero swap, 256 tasks, and one CPU quota.
-- The tracked-file check found no real `hosts.json`, `.auditctl/` contents, `audit-results/` contents, or private `.pem`/`.key` files in version control.
-- Formatting checks passed. No model requests were made, no credentials were rotated, and no retained user audit results were deleted.
+## Remaining validation limits
 
-## Limits of this check
+1. **Live Daybreak access:** no provider request was used to test account eligibility, hardware-key session authentication, model availability, or provider-side concurrency behavior. Login-status/readiness success is not proof of these. The reported three-versus-four-agent correlation has not been established as a cause of the hardware-key error.
+2. **Native and privileged operations:** the Swift Keychain adapter was source-reviewed; Linux tests do not exercise the real macOS Keychain. Root provisioning was not executed. These are verification exclusions, not newly observed failures.
+3. **Target secrets:** known operational credential paths are excluded and were not tracked. Filename/path exclusions cannot certify that arbitrary target source has no embedded secrets; real audits may send selected source to the configured provider.
+4. **Model semantics:** source-read receipts, assignment history and validator checks support evidence consistency, not exhaustive review or the truth of every finding. Procedural skill requirements and model-generated prose still require judgment.
+5. **Large artifacts:** report/download transport is currently buffered JSON/base64; available memory and disk still constrain practical artifact sizes. Removing byte caps does not create infinite capacity.
+6. **Existing runs:** pinned workers and existing checkpoints were not migrated. Updated local code and tests do not change the behavior of an older run automatically.
 
-- Daybreak account eligibility, hardware-key authentication, model permissions, and live provider responses remain external requirements. A successful login-status or readiness check does not establish them. The reported correlation between three versus four agents has not been established as a cause of the hardware-key rejection.
-- The Swift Security-framework adapter was inspected as source; Linux tests do not exercise actual macOS Keychain access. Root provisioning scripts were reviewed and syntax-checked by the tests, not applied to the VM during this review.
-- Credential exclusion is based on known paths and filenames. It cannot certify that arbitrary target source contains no embedded project secrets; selected source may be sent to the configured model provider during a real audit.
-- Worker checks establish recorded workflow and evidence consistency, not the correctness of every model claim or exhaustive coverage. Some skill requirements depend on model review and cannot be proven by a test count or completion marker alone.
-- Existing runs and checkpoint resumes retain their original worker. New worker fixes apply to new runs; no stored checkpoint was silently migrated.
-
-No additional confirmed violation of the reviewed baseline remains from these cases. This does not establish that the project is free of bugs, and this dated result must be reassessed after relevant changes.
+Reassess this report after relevant code, runtime-pin, policy or provider changes.

@@ -35,6 +35,33 @@ def run_vm_smoke(worker, lock):
         return path
 
     try:
+        continuation_script = '''import pathlib,sys,json
+ns={'__name__':'trusted_fixture'}
+exec(''' + repr(original_worker) + ''',ns)
+p=pathlib.Path(sys.argv[2]);ns['ROOT']=p.parent.parent
+original=ns['bounded_process'];passes=[]
+def fixed_process(command,**kwargs):
+ if 'exec' not in command:return original(command,**kwargs)
+ passes.append(kwargs['seconds']);stage=len(passes)
+ for name in ns['REPORTS']:ns['atomic_bytes'](p/'reports'/name,b'fixed fixture')
+ ns['atomic_json'](p/'reports'/'run-metadata.json',{'run_status':'complete' if stage==3 else 'incomplete','incomplete_reason':'critic found local paths'})
+ ns['atomic_json'](p/'reports'/'coverage-ledger.json',[{'coverage_id':'a','status':'covered' if stage>=2 else 'deferred','starting_paths':['fixture.txt']},{'coverage_id':'b','status':'covered' if stage>=3 else 'deferred','starting_paths':['fixture.txt']}])
+ return {'exit_code':0,'output':'{"type":"turn.completed"}\\n','blocker':None}
+ns['bounded_process']=fixed_process;ns['runtime_check']=lambda path: {}
+ns['validate_reports']=lambda path:{'valid':not ns['pending_coverage'](path),'errors':[]}
+ns['audit_job'](p)
+assert ns['state'](p)['status']=='completed',ns['state'](p)
+assert len(passes)==3 and passes[-1]<=passes[0],passes
+(p/'continuation-result.json').write_text(json.dumps({'passes':len(passes),'model_requests':0}))
+'''
+        continuation = fixture(continuation_script)
+        worker.rpc({'action': 'start', 'run_id': continuation.name})
+        deadline = time.monotonic() + 20
+        while not worker.state(continuation).get('cleanup', {}).get('completed_at') and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert worker.state(continuation).get('cleanup', {}).get('completed_at'),worker.state(continuation)
+        assert json.loads((continuation/'continuation-result.json').read_text())['passes']==3
+
         fork_probe = '''import os,signal,time,json
 fds=[os.open('/dev/null',os.O_RDONLY) for _ in range(90)]
 for fd in fds: os.close(fd)
@@ -188,7 +215,7 @@ time.sleep(90)
                 'failed_service_recovery': 'passed', 'fetch_incomplete': 'passed', 'failure_retention': 'passed',
                 'checkpoint_resume': 'passed', 'normal_exit_cleanup': 'passed',
                 'sandbox_under_controller_load': 'passed', 'sandbox_process_limit': 'passed',
-                'sandbox_large_file_and_descriptors': 'passed', 'model_requests': 0}
+                'sandbox_large_file_and_descriptors': 'passed', 'worker_coverage_continuation': 'passed', 'model_requests': 0}
     finally:
         for unit in units:
             worker.bounded_process(['/usr/bin/systemctl', '--user', 'stop', unit], env=worker.systemd_env(), seconds=20)

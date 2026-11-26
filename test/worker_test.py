@@ -16,6 +16,101 @@ spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
+    def test_standard_continues_past_two_waves_and_reuses_existing_evidence(self):
+        path, _ = self.upload(); self.fixture_reports(path)
+        base = json.loads(worker.read_regular(path / 'reports', 'coverage-ledger.json'))[0]
+        calls = []
+        def fake_process(command, **kwargs):
+            if 'exec' in command:
+                calls.append(kwargs['input_data'].decode())
+                stage = len(calls)
+                ledger = [base, {**base, 'coverage_id': 'missing-a', 'status': 'covered' if stage >= 2 else 'deferred'},
+                          {**base, 'coverage_id': 'missing-b', 'status': 'covered' if stage >= 3 else 'deferred'}]
+                worker.atomic_json(path / 'reports' / 'coverage-ledger.json', ledger)
+                metadata = json.loads(worker.read_regular(path / 'reports', 'run-metadata.json'))
+                metadata.update(run_status='complete' if stage >= 3 else 'incomplete', incomplete_reason='critic identified available paths')
+                worker.atomic_json(path / 'reports' / 'run-metadata.json', metadata)
+            return {'exit_code': 0, 'output': '{"type":"turn.completed"}\n', 'blocker': None}
+        with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'), patch.object(worker, 'bounded_process', side_effect=fake_process), patch.object(worker, 'skill_root', return_value=self.root):
+            worker.audit_job(path)
+        self.assertEqual(worker.state(path)['status'], 'completed')
+        self.assertEqual(len(calls), 3)
+        self.assertIn('read_checkpoint', calls[1])
+        self.assertIn('worker is continuing', calls[1])
+        self.assertEqual(len(worker.assignments(path)), 6)
+        self.assertEqual(len([line for line in worker.read_regular(path, 'events.jsonl').decode().splitlines() if 'auditctl.coordinator_pass' in line]), 3)
+        self.assertEqual(json.loads(worker.read_regular(path / 'control', 'pending-coverage.json'))['units'], [])
+
+    def test_no_progress_cannot_turn_deferred_source_into_success(self):
+        path, _ = self.upload(); self.fixture_reports(path)
+        ledger = json.loads(worker.read_regular(path / 'reports', 'coverage-ledger.json'))
+        ledger[0]['status'] = 'deferred'; worker.atomic_json(path / 'reports' / 'coverage-ledger.json', ledger)
+        calls = []
+        def fake_process(command, **kwargs):
+            if 'exec' in command: calls.append(kwargs['seconds'])
+            return {'exit_code': 0, 'output': '', 'blocker': None}
+        with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'), patch.object(worker, 'bounded_process', side_effect=fake_process), patch.object(worker, 'skill_root', return_value=self.root):
+            self.assertFalse(worker.validate_reports(path)['valid'])
+            worker.audit_job(path)
+        self.assertEqual(worker.state(path)['reason_code'], 'coverage_stalled')
+        self.assertEqual(len(calls), 2)
+        self.assertLessEqual(calls[1], calls[0])
+
+    def test_pending_coverage_respects_profiles_and_external_blockers(self):
+        path, _ = self.upload()
+        units = [{'coverage_id': 'local', 'status': 'deferred', 'starting_paths': ['src/example.txt']},
+                 {'coverage_id': 'external', 'status': 'deferred', 'starting_paths': ['missing-dependency/file.py']},
+                 {'coverage_id': 'blocked', 'status': 'blocked', 'starting_paths': ['src/example.txt']}]
+        worker.atomic_json(path / 'reports' / 'coverage-ledger.json', units)
+        self.assertEqual([w['coverage_id'] for w in worker.pending_coverage(path)], ['local'])
+        worker.update(path, profile='deep')
+        self.assertEqual(len(worker.pending_coverage(path)), 1)
+        worker.update(path, profile='quick')
+        self.assertEqual(worker.pending_coverage(path), [])
+
+    def test_provider_or_agent_failure_does_not_trigger_coverage_continuation(self):
+        path, _ = self.upload(); self.fixture_reports(path)
+        ledger = json.loads(worker.read_regular(path / 'reports', 'coverage-ledger.json')); ledger[0]['status'] = 'deferred'
+        worker.atomic_json(path / 'reports' / 'coverage-ledger.json', ledger)
+        agent = self.add_agent(path, 'hunter', 7)
+        assignment = worker.assignments(path)[agent]
+        assignment.update(status='failed', reason_code='daybreak_auth_required', reason='hardware key required')
+        worker.atomic_json(path / 'control' / 'agents' / agent / 'assignment.json', assignment)
+        with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'), patch.object(worker, 'bounded_process', return_value={'exit_code': 0, 'output': '', 'blocker': None}) as process:
+            worker.audit_job(path)
+        self.assertEqual(worker.state(path)['reason_code'], 'daybreak_auth_required')
+        self.assertEqual(process.call_count, 1)
+
+    def test_continuation_keeps_original_deadline(self):
+        path, _ = self.upload()
+        worker.atomic_json(path / 'reports' / 'coverage-ledger.json', [{'coverage_id': 'local', 'status': 'deferred', 'starting_paths': ['src/example.txt']}])
+        clock = [0.0]
+        def fake_process(command, **kwargs):
+            clock[0] += 1801
+            return {'exit_code': 0, 'output': '', 'blocker': None}
+        with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'), patch.object(worker, 'validate_reports', return_value={'valid': False, 'errors': ['unfinished']}), patch.object(worker.time, 'monotonic', side_effect=lambda: clock[0]), patch.object(worker, 'bounded_process', side_effect=fake_process) as process:
+            worker.audit_job(path)
+        self.assertEqual(worker.state(path)['reason_code'], 'wall_clock_limit')
+        self.assertEqual(process.call_count, 1)
+
+    def test_continuation_stops_when_mandatory_agent_reserves_do_not_fit(self):
+        path, _ = self.upload()
+        worker.atomic_json(path / 'reports' / 'coverage-ledger.json', [{'coverage_id': 'local', 'status': 'deferred', 'starting_paths': ['src/example.txt']}])
+        agents = {str(i): {'status': 'completed', 'purpose': 'recon'} for i in range(61)}
+        with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'), patch.object(worker, 'assignments', return_value=agents), patch.object(worker, 'validate_reports', return_value={'valid': False, 'errors': ['unfinished']}), patch.object(worker, 'bounded_process', return_value={'exit_code': 0, 'output': '', 'blocker': None}) as process:
+            worker.audit_job(path)
+        self.assertEqual(worker.state(path)['reason_code'], 'coverage_capacity_exhausted')
+        self.assertEqual(process.call_count, 1)
+
+    def test_quick_does_not_automatically_restart_for_deferred_work(self):
+        path, _ = self.upload(); worker.update(path, profile='quick')
+        worker.atomic_json(path / 'reports' / 'run-metadata.json', {'run_status': 'incomplete', 'incomplete_reason': 'quick profile deferred work'})
+        worker.atomic_json(path / 'reports' / 'coverage-ledger.json', [{'coverage_id': 'local', 'status': 'deferred', 'starting_paths': ['src/example.txt']}])
+        with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'), patch.object(worker, 'validate_reports', return_value={'valid': False, 'errors': ['incomplete']}), patch.object(worker, 'bounded_process', return_value={'exit_code': 0, 'output': '', 'blocker': None}) as process:
+            worker.audit_job(path)
+        self.assertEqual(process.call_count, 1)
+        self.assertEqual(worker.state(path)['reason_code'], 'audit_incomplete')
+
     def test_large_report_survives_mcp_paging_checkpoint_fetch_and_resume(self):
         path, request = self.upload()
         content = 'x' * (9 * 1024 * 1024) + 'END'

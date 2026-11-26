@@ -26,4 +26,5 @@ test('progress shows measured activity without implying completion', () => {
   assert.match(text, /106 source files read; 7\/7 reports written/);
   assert.match(text, /last tool: read_source 15s ago/);
   assert.match(formatProgress({ status: 'running', created_at: 100 }, 120000), /20s elapsed/);
+  assert.match(formatProgress({ status: 'running', created_at: 100, coordinator_pass: 2, continuation: { pending_units: 6 } }, 120000), /coordinator pass 2; 6 coverage units pending/);
 });
