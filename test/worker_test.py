@@ -16,6 +16,92 @@ spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
+    def test_daybreak_is_explicit_for_coordinator_and_delegated_agents(self):
+        path, _ = self.upload()
+        for role in ('coordinator', 'agent-' + 'a' * 32):
+            command = worker.codex_args(path, role)
+            self.assertIn('--ignore-user-config', command)
+            self.assertTrue(any(command[index:index + 2] == ['-c', 'daybreak=true'] for index in range(len(command) - 1)))
+
+    def test_failure_checkpoint_retains_work_and_resume_reuses_evidence(self):
+        path, request = self.upload()
+        agent = self.add_agent(path, 'recon', 1)
+        reply = path / 'control' / 'agents' / agent / 'reply.txt'
+        reply.write_text('completed reconnaissance evidence')
+        worker.incomplete(path, 'fixture timeout')
+        worker.finalize_stopped_run(path)
+        self.assertTrue((path / 'source').exists())
+        checkpoint = json.loads(worker.read_regular(path, 'checkpoint.json'))
+        self.assertTrue(checkpoint['sealed'])
+        self.assertIn('completed reconnaissance evidence', worker.read_checkpoint(path, {'agent_id': agent})['reply']['text'])
+        resumed = worker.prepare_resume(path, {'runtime_lock': request['runtime_lock'], 'timeout_seconds': 3600})
+        self.assertEqual(resumed['status'], 'uploaded')
+        self.assertEqual(resumed['attempt'], 1)
+        self.assertEqual(resumed['timeout_seconds'], 3600)
+        self.assertEqual(worker.assignments(path)[agent]['status'], 'completed')
+        self.assertTrue((path / 'attempts' / 'attempt-0' / 'reports' / 'REPORT.md').exists())
+        self.assertIn('checkpoint continuation', worker.audit_prompt(path))
+        self.assertIn('read_checkpoint', worker.audit_prompt(path))
+        with self.assertRaises(ValueError):
+            worker.prepare_resume(path, {'runtime_lock': request['runtime_lock']})
+
+    def test_resume_rejects_changed_evidence_and_source_and_requires_policy_resolution(self):
+        path, request = self.upload()
+        worker.incomplete(path, 'provider policy block')
+        worker.update(path, reason_code='model_policy_block')
+        worker.finalize_stopped_run(path)
+        with self.assertRaisesRegex(ValueError, 'policy access'):
+            worker.prepare_resume(path, {'runtime_lock': request['runtime_lock']})
+        source = path / 'source' / 'src' / 'example.txt'
+        source.chmod(0o600); source.write_text('changed source')
+        with self.assertRaisesRegex(ValueError, 'integrity'):
+            worker.prepare_resume(path, {'runtime_lock': request['runtime_lock'], 'policy_access_resolved': True})
+        source.write_bytes(b'fixture source')
+        report = path / 'reports' / 'REPORT.md'
+        original = report.read_bytes(); report.write_text('changed report')
+        with self.assertRaisesRegex(ValueError, 'Checkpoint file changed'):
+            worker.prepare_resume(path, {'runtime_lock': request['runtime_lock'], 'policy_access_resolved': True})
+        report.write_bytes(original)
+        resumed = worker.prepare_resume(path, {'runtime_lock': request['runtime_lock'], 'policy_access_resolved': True})
+        self.assertEqual(resumed['attempt'], 1)
+        self.assertEqual(resumed['attempt_history'][0]['reason_code'], 'model_policy_block')
+
+    def test_sealed_checkpoint_marks_interrupted_agents_and_cancelled_runs_retain_source(self):
+        path, _ = self.upload()
+        agent = self.add_agent(path, 'recon', 1)
+        assignment = worker.assignments(path)[agent]; assignment['status'] = 'running'
+        worker.atomic_json(path / 'control' / 'agents' / agent / 'assignment.json', assignment)
+        worker.incomplete(path, 'cancelled'); worker.update(path, status='cancelled')
+        worker.finalize_stopped_run(path)
+        self.assertTrue((path / 'source').exists())
+        self.assertEqual(worker.assignments(path)[agent]['reason_code'], 'interrupted')
+        first = worker.read_regular(path, 'checkpoint.json')
+        worker.finalize_stopped_run(path)
+        self.assertEqual(worker.read_regular(path, 'checkpoint.json'), first)
+
+    def test_resumed_completion_reuses_assignments_and_revalidates_reports(self):
+        path, request = self.upload()
+        self.fixture_reports(path)
+        original_agents = set(worker.assignments(path))
+        worker.incomplete(path, 'fixture interruption before final validation')
+        worker.finalize_stopped_run(path)
+        worker.prepare_resume(path, {'runtime_lock': request['runtime_lock']})
+        def fake_process(command, **kwargs):
+            if 'exec' in command:
+                metadata = json.loads(worker.read_regular(path / 'reports', 'run-metadata.json'))
+                metadata['run_status'] = 'complete'; metadata.pop('incomplete_reason', None)
+                worker.atomic_json(path / 'reports' / 'run-metadata.json', metadata)
+                worker.atomic_bytes(path / 'reports' / 'REPORT.md', b'# Resumed audit')
+            return {'exit_code': 0, 'output': '', 'blocker': None}
+        with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'), patch.object(worker, 'bounded_process', side_effect=fake_process), patch.object(worker, 'skill_root', return_value=self.root):
+            worker.audit_job(path)
+        self.assertEqual(worker.state(path)['status'], 'completed')
+        self.assertEqual(set(worker.assignments(path)), original_agents)
+        self.assertTrue(json.loads(worker.read_regular(path, 'validation.json'))['valid'])
+        worker.finalize_stopped_run(path)
+        self.assertFalse((path / 'source').exists())
+        self.assertTrue((path / 'attempts' / 'attempt-0' / 'reports' / 'REPORT.md').exists())
+
     def test_resource_settings_and_legacy_memory(self):
         self.assertEqual(worker.resource_settings({}), {'memory_mib': 4096, 'max_concurrent_agents': 3})
         for args in ({'memory_mib': 0}, {'memory_mib': True}, {'memory_mib': 65537}, {'max_concurrent_agents': 0}, {'max_concurrent_agents': 9}):
@@ -63,6 +149,7 @@ with w.agent_slot(p):
         active.mkdir()
         worker.atomic_json(active / 'job.json', {'status': 'uploaded', 'worker': str(worker_file)})
         worker.incomplete(path, 'fixture finished')
+        worker.update(path, status='completed')
         worker.cleanup_run(path)
         self.assertFalse((path / 'source').exists())
         self.assertFalse((path / 'control').exists())
@@ -83,6 +170,7 @@ with w.agent_slot(p):
         worker.cleanup_run(path)
         self.assertTrue((path / 'source').exists())
         worker.incomplete(path, 'fixture finished')
+        worker.update(path, status='completed')
         remove = worker.shutil.rmtree
         def interrupt(directory):
             remove(directory)
@@ -321,6 +409,21 @@ finally:
         error = worker.model_failure({'exit_code': 1, 'output': json.dumps({'type': 'error', 'message': 'Quota exceeded'}), 'blocker': None})
         self.assertEqual(error.code, 'model_error')
         self.assertIn('Quota exceeded', str(error))
+
+    def test_revoked_authentication_in_plain_stderr_is_actionable(self):
+        for output in ('auth error: 401, auth error code: token_revoked',
+                       'Error: Daybreak account availability could not be determined: your refresh token was revoked.'):
+            error = worker.model_failure({'exit_code': 1, 'output': output, 'blocker': None})
+            self.assertEqual(error.code, 'codex_auth_revoked')
+            self.assertIn('remote codex login', str(error))
+            self.assertIn('resume', str(error))
+
+    def test_daybreak_model_incompatibility_is_reported_without_switching_models(self):
+        output = '{"type":"thread.started"}\nError: Daybreak is unavailable for model gpt-6.2-sol; turn it off or choose a compatible model\n'
+        error = worker.model_failure({'exit_code': 1, 'output': output, 'blocker': None})
+        self.assertEqual(error.code, 'daybreak_model_unavailable')
+        self.assertIn('gpt-6.2-sol', str(error))
+        self.assertIn('--model', str(error))
 
     def test_long_line_pages_reconstruct_every_character(self):
         text = '{"long":"' + 'αvalue' * 8000 + '"}\nlast line\n'

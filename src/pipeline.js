@@ -16,7 +16,7 @@ export function resourceOptions(options = {}) {
   if (!Number.isInteger(maxConcurrentAgents) || maxConcurrentAgents < 1 || maxConcurrentAgents > 8) throw new Error('--max-concurrent-agents must be an integer between 1 and 8');
   return { memory_mib: memoryMib, max_concurrent_agents: maxConcurrentAgents };
 }
-const DOWNLOAD_NAMES = new Set(['run-metadata.json', 'architecture.md', 'coverage-ledger.json', 'findings.json', 'REPORT.md', 'FINDINGS-DETAIL.md', 'NEEDS-VALIDATION.md', 'job.json', 'manifest.json', 'runtime-lock.json', 'audit-evidence.json', 'validation.json', 'events.jsonl', 'checks.jsonl']);
+const DOWNLOAD_NAMES = new Set(['run-metadata.json', 'architecture.md', 'coverage-ledger.json', 'findings.json', 'REPORT.md', 'FINDINGS-DETAIL.md', 'NEEDS-VALIDATION.md', 'job.json', 'manifest.json', 'runtime-lock.json', 'audit-evidence.json', 'validation.json', 'events.jsonl', 'checks.jsonl', 'checkpoint.json']);
 
 export async function snapshotWorkspace(workspace, { includeData = true, hostsFile = 'hosts.json', output, maxWorkspaceMib = 64 } = {}) {
   const limit = Number(maxWorkspaceMib);
@@ -83,7 +83,9 @@ export async function saveResults(result, destination) {
 export async function fetchRun(host, runId, output) {
   const result = await remoteRequest(host, { action: 'fetch', run_id: runId });
   if (result.job?.run_id !== runId) throw new Error('VM returned results for a different run');
-  const directory = output ? resolve(output) : resolve('audit-results', runId);
+  const attempt = result.job.attempt ?? 0;
+  if (!Number.isInteger(attempt) || attempt < 0 || attempt > 32) throw new Error('Invalid result attempt');
+  const directory = output ? resolve(output) : resolve('audit-results', attempt ? `${runId}-attempt-${attempt}` : runId);
   const path = await saveResults(result, directory);
   return { path, job: result.job };
 }
@@ -118,6 +120,24 @@ export async function runAudit(host, workspace, options = {}) {
   await remoteRequest(host, { action: 'start', run_id: runId });
   console.log(`Started on VM. Reconnect with: auditctl status ${runId} --host ${options.hostAlias}`);
   if (options.detach) return { run_id: runId, status: 'queued' };
+  return waitForRun(host, runId, timeout, options);
+}
+
+export async function resumeAudit(host, runId, options = {}) {
+  const request = { action: 'resume', run_id: runId, policy_access_resolved: options.policyAccessResolved === true };
+  if (options.timeout !== undefined) {
+    const timeout = Number(options.timeout);
+    if (!Number.isInteger(timeout) || timeout < 60 || timeout > 14400) throw new Error('Timeout must be 60–14400 seconds');
+    request.timeout_seconds = timeout;
+  }
+  const job = await remoteRequest(host, request);
+  console.log(`Resumed ${runId}: attempt ${job.attempt}; timeout ${job.timeout_seconds}s (${job.timeout_seconds / 60} min)`);
+  console.log(`Reconnect with: auditctl status ${runId} --host ${options.hostAlias}`);
+  if (options.detach) return job;
+  return waitForRun(host, runId, job.timeout_seconds, options);
+}
+
+async function waitForRun(host, runId, timeout, options) {
   let last;
   let lastUpdate = 0;
   const deadline = Date.now() + (timeout + 180) * 1000;

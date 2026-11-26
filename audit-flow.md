@@ -74,7 +74,7 @@ flowchart LR
 
 The skill makes the review more systematic and its output easier to inspect. It does not guarantee correct findings or complete vulnerability coverage. Schema and coverage validators check the report contract; source evidence and independent review support the correctness of individual claims.
 
-MCP is the tool-call bridge, not another audit engine. It exposes `list_files`, `read_source`, `read_skill`, `delegate`, `delegate_batch`, `sandbox_exec`, `write_report`, `read_report`, and `validate_reports` instead of unrestricted shell access. The server is a temporary worker process communicating through stdin/stdout on the VM, with no public listening port. Another protocol could replace MCP, but would still need to provide these controls.
+MCP is the tool-call bridge, not another audit engine. It exposes `list_files`, `read_source`, `read_skill`, `delegate`, `delegate_batch`, `read_checkpoint`, `sandbox_exec`, `write_report`, `read_report`, and `validate_reports` instead of unrestricted shell access. The server is a temporary worker process communicating through stdin/stdout on the VM, with no public listening port. Another protocol could replace MCP, but would still need to provide these controls.
 
 ## 2. Prepare the VM once
 
@@ -333,9 +333,9 @@ After Codex exits successfully, the worker changes status to `validating` and pe
 
 Only then is the worker status `completed`. These checks establish structural and evidence consistency; they do not mathematically prove a vulnerability or guarantee exhaustive coverage.
 
-After the service and its child processes stop, a systemd post-stop hook saves assignment and source-read receipts in `audit-evidence.json`, preserves progress counters, and removes the uploaded `source/` and agent `control/` working directories. The earlier directory tree describes a running job; these two directories disappear after cleanup. This cleanup also applies to incomplete, cancelled, and crashed jobs. Shared worker code is removed when no uncleaned run needs it. Pending uploads remain retryable.
+After the service and its child processes stop, a systemd post-stop hook seals `checkpoint.json` and saves assignment and source-read receipts in `audit-evidence.json`. Interrupted agents become failed assignments; completed assignments and replies remain available. Only successfully completed runs remove the uploaded `source/` and agent `control/` working directories and preserve their final progress counters. Incomplete, cancelled, and crashed runs retain those directories and their worker for checkpoint resume. Shared worker code is removed when no uncleaned run needs it. Pending uploads remain retryable.
 
-Reports, manifests, runtime pins, validation results, event/check/worker logs, and job status remain available for review. Source excerpts may remain in reports and logs. Installed tools, the skill package, and authentication persist for reuse. For older terminal jobs, a `status`, `fetch`, or `cancel` request attempts cleanup after confirming the service has stopped. Cleanup errors are recorded in job status and can be retried; saved results do not automatically expire.
+Reports, manifests, runtime pins, checkpoints, validation results, event/check/worker logs, and job status remain available for review. Source excerpts may remain in reports and logs. Installed tools, the skill package, and authentication persist for reuse. A `status`, `fetch`, or `cancel` request can retry finalization after confirming the service has stopped. Finalization errors are recorded in job status; retained failures and saved results do not automatically expire.
 
 A run status and a finding verdict describe different things:
 
@@ -369,7 +369,15 @@ auditctl fetch <run-id> --host audit-vm --output /absolute/path/to/new-results
 auditctl cancel <run-id> --host audit-vm
 ```
 
-Event logs are normally saved after the coordinator session ends; early cancellation or abrupt worker termination may leave no event file. They retain a bounded tail and indicate truncation in job metadata. Read receipts and assignment evidence are recorded separately. Remote runs remain on the VM until explicitly removed; automatic retention cleanup and prior-run reconciliation are not implemented.
+Event logs are normally saved after the coordinator session ends; early cancellation or abrupt worker termination may leave no event file. They retain a bounded tail and indicate truncation in job metadata. Read receipts and assignment evidence are recorded separately. Remote result archives remain on the VM until explicitly removed; automatic expiration and reconciliation between different run IDs are not implemented.
+
+### Resume from a checkpoint
+
+`auditctl resume <run-id> --host audit-vm --timeout 7200` explicitly continues a retained incomplete or cancelled run. The worker requires the old service to have stopped and verifies the sealed checkpoint's source, report and assignment file hashes, original worker, runtime pins, and immutable configuration. The timeout can change and starts a fresh budget for the new attempt; model, profile, memory, and concurrency stay fixed.
+
+The worker archives the previous attempt under `attempts/attempt-N/` before preparing a new attempt under the same run ID. A fresh coordinator uses `read_checkpoint` to discover completed assignments, read their paged replies, and reuse valid evidence while finishing the remaining work. Existing reports are drafts until final validation passes again. This restores durable files and receipts, not an interrupted model conversation. Resumed downloads use `audit-results/<run-id>-attempt-N/`.
+
+Provider policy blocks require access to be resolved and the explicit `--policy-access-resolved` acknowledgement before a resume request is accepted; the flag grants no provider access. Old runs without checkpoints or with cleaned working files cannot resume. An already-running older worker retains its previous cleanup policy. See [README.md](README.md#resume-an-incomplete-audit) for commands and limits.
 
 ## 14. Failures and cancellation
 

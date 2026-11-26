@@ -5,7 +5,7 @@ import json
 import os
 import sys
 
-NAMES = {'run-metadata.json', 'architecture.md', 'coverage-ledger.json', 'findings.json', 'REPORT.md', 'FINDINGS-DETAIL.md', 'NEEDS-VALIDATION.md', 'job.json', 'manifest.json', 'runtime-lock.json', 'audit-evidence.json', 'validation.json', 'events.jsonl', 'checks.jsonl'}
+NAMES = {'run-metadata.json', 'architecture.md', 'coverage-ledger.json', 'findings.json', 'REPORT.md', 'FINDINGS-DETAIL.md', 'NEEDS-VALIDATION.md', 'job.json', 'manifest.json', 'runtime-lock.json', 'audit-evidence.json', 'validation.json', 'events.jsonl', 'checks.jsonl', 'checkpoint.json'}
 
 
 def save(request):

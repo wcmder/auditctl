@@ -6,6 +6,8 @@ The audit methodology, report schema, and findings/coverage validators come from
 
 See [audit-flow.md](audit-flow.md) for the step-by-step CLI, VM, job, Cloudflare skill, agent, sandbox, and report flow, including sequence and lifecycle diagrams.
 
+See [roadmap.md](roadmap.md) for the planned private LLM integration with the dedicated chat in `vsc_genai`.
+
 ## Install the command
 
 From the project directory, run once:
@@ -246,6 +248,28 @@ If service startup fails, the snapshot remains uploaded and can be retried witho
 auditctl start <run-id> --host audit-vm
 ```
 
+### Resume an incomplete audit
+
+New runs save checkpoints as reports and agent results arrive. Once the service stops, the worker seals a checkpoint containing file hashes, configuration, assignment evidence, and progress. Incomplete, failed, and cancelled runs retain their uploaded source and agent working files.
+
+```bash
+auditctl resume <run-id> --host audit-vm --timeout 7200
+```
+
+Resume keeps the run ID and creates a new attempt. It verifies the source snapshot, saved evidence, original worker code, runtime pins, and configuration. A fresh coordinator reads the existing reports and completed agent replies through `read_checkpoint`, reuses valid assignments and record verification receipts, and continues unfinished work. Interrupted assignments are marked failed and must be performed again when still required. This restores saved work, not the model's interrupted reasoning or native conversation state. Final source and report validation are still mandatory.
+
+The optional timeout is a fresh execution budget for the resumed attempt; omitting it keeps the previous setting. Model, profile, memory, and concurrency remain unchanged. `--detach` starts the attempt without waiting. If service startup fails after preparation, use `start` to retry the prepared attempt. A run supports at most 32 resumptions and retains the existing 64-assignment limit across attempts.
+
+Before restarting, auditctl archives the previous attempt's reports, checkpoint, job state, and available event/check/evidence logs under `attempts/attempt-N/` on the VM. New downloads use `audit-results/<run-id>-attempt-N/` to preserve the earlier local results. `job.json` includes attempt history; the normal download contains the latest attempt and does not bundle all archived attempts.
+
+A recorded provider policy block is never retried automatically. After provider access is actually resolved, explicitly acknowledge that when resuming:
+
+```bash
+auditctl resume <run-id> --host audit-vm --policy-access-resolved --timeout 7200
+```
+
+The flag records your confirmation; it does not grant access or bypass provider safeguards. A repeated block ends the attempt incomplete again. Runs created before checkpoint support, or whose working files were already cleaned up, require a new run. Updating the CLI cannot add checkpoints or change the cleanup hook inside an already-running older worker.
+
 A provider-blocked or otherwise incomplete audit is not restartable with `start`; resolve the cause and create a new run. Concurrent start requests are serialized so only one worker launches.
 
 ### Worker isolation
@@ -300,6 +324,8 @@ npm run test:vm -- --host audit-vm
 
 ## Model service failures
 
+auditctl explicitly passes `-c daybreak=true` to both coordinator and delegated Codex commands. This works with user configuration disabled and requires approved Daybreak access on the VM's authenticated account/workspace or API project. Updating the local worker applies this setting to new runs; existing runs and checkpoint resumes retain their original worker code.
+
 If Codex exits with a model error, the worker records its message in job status and the incomplete report. Delegated-agent errors also retain their provider message and reason code in assignment receipts, rather than becoming only `agent_exit_1`. A cybersecurity policy block is classified as `model_policy_block`. The worker does not retry the request automatically or change the prompt to bypass the block.
 
 If the provider reports that content was flagged for possible cybersecurity risk, follow the access instructions in its error. OpenAI's error may direct authorized security work to [organization status and access](https://platform.openai.com/settings/organization/status-and-access). Access approval and model policy are controlled by the provider; a successful VM login or sandbox check does not grant that access. After access is resolved, start a new run. Existing incomplete reports remain incomplete.
@@ -308,11 +334,11 @@ For older runs that only report an exit code, inspect the downloaded `events.jso
 
 ## Automatic VM cleanup
 
-After a job's service stops, auditctl removes its uploaded `source/` and agent `control/` working directories, including temporary replies and schemas. This applies to completed, incomplete, cancelled, and unexpectedly exited jobs. Before removal, it saves assignment and source-read receipts to `audit-evidence.json` and preserves the final progress counters. Shared worker files are removed only when no uncleaned job references them; pending uploads and running jobs retain their workers.
+After a **successfully completed** job's service stops, auditctl removes its uploaded `source/` and agent `control/` working directories, including temporary replies and schemas. Incomplete, failed, and cancelled runs retain these directories and their worker code for explicit checkpoint resume. Before successful cleanup, auditctl saves assignment and source-read receipts to `audit-evidence.json` and preserves the final progress counters. Shared worker files are removed only when no uncleaned job references them; pending uploads, retained failures, and running jobs keep their workers.
 
 Reports, event/check logs, the worker diagnostic log, manifest, runtime lock, validation results, and job status remain on the VM for review and repeated downloads. Logs and reports can still contain source excerpts. Installed tools, the Cloudflare skill, and authentication remain available for future audits. This is execution-data cleanup, not secure erasure or automatic expiration of saved results.
 
-New runs use a systemd post-stop hook, so cleanup also runs after SSH disconnects or forced termination. For older terminal runs, `status`, `fetch`, or `cancel` attempts cleanup once their service has stopped. Interrupted cleanup is retryable; a `cleanup_error` in status means data was retained or cleanup needs another attempt. An uploaded job whose startup failed remains intact for `start` to retry.
+New runs use a systemd post-stop hook, so checkpoint sealing and successful-run cleanup also work after SSH disconnects or forced termination. `status`, `fetch`, or `cancel` can retry finalization once the service has stopped. A `cleanup_error` in status means finalization needs attention; retained files do not automatically expire. An uploaded job whose startup failed remains intact for `start` to retry.
 
 ## Current scope
 

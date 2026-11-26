@@ -102,14 +102,14 @@ time.sleep(90)
         worker.check_cgroup_values(kernel, 2 * 1024 ** 3)
         assert worker.rpc({'action': 'cancel', 'run_id': running.name})['status'] == 'cancelled'
         assert worker.rpc({'action': 'fetch', 'run_id': running.name})['files']
-        assert not (running / 'source').exists() and not (running / 'control').exists()
-        assert worker.state(running)['cleanup']['completed_at']
+        assert (running / 'source').exists() and (running / 'control').exists()
+        assert json.loads((running / 'checkpoint.json').read_text())['sealed']
         assert worker.service_state(worker.unit_name(running)).get('ActiveState') not in ('active', 'activating')
 
         queued = fixture('import time\ntime.sleep(90)\n')
         assert worker.rpc({'action': 'start', 'run_id': queued.name})['status'] == 'queued'
         assert worker.rpc({'action': 'cancel', 'run_id': queued.name})['status'] == 'cancelled'
-        assert not (queued / 'source').exists() and not (queued / 'control').exists()
+        assert (queued / 'source').exists() and (queued / 'control').exists()
 
         failed = fixture("raise RuntimeError('trusted startup failure fixture')\n")
         worker.rpc({'action': 'start', 'run_id': failed.name})
@@ -121,11 +121,25 @@ time.sleep(90)
             time.sleep(0.1)
         assert status['status'] == 'incomplete', status
         assert 'Worker service exited' in status['reason']
-        assert not (failed / 'source').exists() and not (failed / 'control').exists()
+        deadline = time.monotonic() + 10
+        while not (failed / 'checkpoint.json').exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert (failed / 'source').exists() and (failed / 'control').exists()
+        resumed = worker.rpc({'action': 'resume', 'run_id': failed.name, 'runtime_lock': lock, 'timeout_seconds': 90})
+        assert resumed['attempt'] == 1
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            resumed = worker.rpc({'action': 'status', 'run_id': failed.name})
+            if resumed['status'] == 'incomplete' and json.loads((failed / 'checkpoint.json').read_text()).get('attempt') == 1:
+                break
+            time.sleep(0.1)
+        assert resumed['status'] == 'incomplete' and resumed['attempt'] == 1, resumed
+        assert (failed / 'attempts' / 'attempt-0' / 'checkpoint.json').exists()
+        assert worker.verify_source(failed)
         return {'aggregate_limits': parallel_result['kernel'], 'custom_memory_bytes': int(kernel['memory.max']),
                 'parallel_agents': parallel_result['agents'], 'running_cancel': 'passed', 'queued_cancel': 'passed',
-                'failed_service_recovery': 'passed', 'fetch_incomplete': 'passed', 'terminal_cleanup': 'passed',
-                'normal_exit_cleanup': 'passed', 'model_requests': 0}
+                'failed_service_recovery': 'passed', 'fetch_incomplete': 'passed', 'failure_retention': 'passed',
+                'checkpoint_resume': 'passed', 'normal_exit_cleanup': 'passed', 'model_requests': 0}
     finally:
         for unit in units:
             worker.bounded_process(['/usr/bin/systemctl', '--user', 'stop', unit], env=worker.systemd_env(), seconds=20)

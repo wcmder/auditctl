@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { provisionScript, prepareWorkerScript } from './provision.js';
 import { promptPassword } from './password.js';
-import { snapshotWorkspace, runAudit, remoteRequest, fetchRun, validRunId, resourceOptions } from './pipeline.js';
+import { snapshotWorkspace, runAudit, resumeAudit, remoteRequest, fetchRun, validRunId, resourceOptions } from './pipeline.js';
 
 const help = `auditctl — remote security audit setup
 
@@ -26,6 +26,7 @@ const help = `auditctl — remote security audit setup
   auditctl run WORKSPACE --host NAME [--profile standard] [--detach] [--dry-run]
   auditctl status RUN_ID --host NAME
   auditctl start RUN_ID --host NAME
+  auditctl resume RUN_ID --host NAME [--timeout SECONDS] [--detach] [--policy-access-resolved]
   auditctl logs RUN_ID --host NAME
   auditctl fetch RUN_ID --host NAME [--output PATH]
   auditctl cancel RUN_ID --host NAME
@@ -46,10 +47,11 @@ export async function main(args = process.argv.slice(2)) {
     'key-file': { type: 'string' }, 'public-key-file': { type: 'string' }, 'dry-run': { type: 'boolean' }, help: { type: 'boolean' },
     profile: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' },
     'memory-mib': { type: 'string' }, 'max-concurrent-agents': { type: 'string' },
+    'policy-access-resolved': { type: 'boolean' },
     output: { type: 'string' }, detach: { type: 'boolean' }, json: { type: 'boolean' }, details: { type: 'boolean' }, 'max-workspace-mib': { type: 'string' }
   } });
   if (values.help || positionals.length === 0) { console.log(help); return; }
-  if (['preview', 'run', 'start', 'status', 'logs', 'fetch', 'cancel'].includes(positionals[0])) {
+  if (['preview', 'run', 'start', 'resume', 'status', 'logs', 'fetch', 'cancel'].includes(positionals[0])) {
     const [action, target, ...extra] = positionals;
     if (!target || extra.length) throw new Error('Supply exactly one workspace path or run ID');
     const resources = { memoryMib: values['memory-mib'], maxConcurrentAgents: values['max-concurrent-agents'] };
@@ -76,7 +78,11 @@ export async function main(args = process.argv.slice(2)) {
         detach: values.detach, output: values.output, hostsFile: values['hosts-file'], hostAlias: values.host, maxWorkspaceMib: values['max-workspace-mib'], ...resources });
     } else {
       if (!validRunId(target)) throw new Error('Invalid run ID');
-      if (action === 'fetch') console.log(JSON.stringify(await fetchRun(host, target, values.output), null, 2));
+      if (action === 'resume') {
+        if (values.model || values.profile || values['memory-mib'] || values['max-concurrent-agents']) throw new Error('Resume preserves the original model, profile, memory and concurrency; only timeout may change');
+        await resumeAudit(host, target, { timeout: values.timeout, detach: values.detach, output: values.output,
+          hostAlias: values.host, policyAccessResolved: values['policy-access-resolved'] });
+      } else if (action === 'fetch') console.log(JSON.stringify(await fetchRun(host, target, values.output), null, 2));
       else {
         const result = await remoteRequest(host, { action, run_id: target });
         console.log(action === 'logs' ? result.log : JSON.stringify(result, null, 2));

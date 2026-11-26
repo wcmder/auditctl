@@ -20,6 +20,9 @@ test('results verify checksums, reject traversal and do not overwrite', async ()
     const output = join(temp, 'results');
     await saveResults(fixture(), output);
     assert.equal(await readFile(join(output, 'REPORT.md'), 'utf8'), '# Incomplete audit');
+    const checkpoint = fixture(); checkpoint.files.push(pack('checkpoint.json', '{"schema_version":1}'));
+    await saveResults(checkpoint, join(temp, 'with-checkpoint'));
+    assert.equal(JSON.parse(await readFile(join(temp, 'with-checkpoint', 'checkpoint.json'), 'utf8')).schema_version, 1);
     await assert.rejects(saveResults(fixture(), output), /File exists/);
     await symlink(temp, join(temp, 'linked-parent'));
     await assert.rejects(saveResults(fixture(), join(temp, 'linked-parent', 'escape')));
