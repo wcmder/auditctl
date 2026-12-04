@@ -171,10 +171,21 @@ Built-in exclusions cover `.git/`, `.auditctl/`, `.aws/`, `.ssh/`, `.codex/`, `.
 Start with a bounded quick profile:
 
 ```bash
-auditctl run /path/to/project --host audit-vm --profile quick --timeout 1800
+auditctl run /path/to/project --host audit-vm --profile quick --timeout 30
 ```
 
-`--timeout` is the maximum coordinator execution time in seconds, between 60 and 14400; the default is 1800 (30 minutes). It is not a dollar or token budget. `--model MODEL` selects a Codex model; otherwise Codex chooses its default. Audits make model requests using the VM's authenticated account, and source contents read by the agent are sent to its model provider.
+`--timeout` is the maximum coordinator execution time in minutes, between 1 and 240; the default is 30. It is not a dollar or token budget. `--model MODEL` selects a Codex model; otherwise Codex chooses its default. Audits make model requests using the VM's authenticated account, and source contents read by the agent are sent to its model provider.
+
+`--agent-timeout` sets each delegated agent's limit in minutes: default 20, allowed range 1–240. Every agent is also bounded by the overall attempt time remaining. A delegated timeout still ends the audit incomplete; it does not automatically retry the failed task. Both limits appear in the run summary. For example, a two-hour run with a 30-minute per-agent limit:
+
+```bash
+auditctl run /path/to/project --host audit-vm --profile standard \
+  --model gpt-6-sol --timeout 120 --agent-timeout 30
+```
+
+Both CLI time flags accept whole minutes, including `--timeout` on resume. Older commands using seconds (such as `--timeout 7200`) must be changed to minutes (`--timeout 120`); seconds are not auto-detected. Worker state and checkpoints still store seconds.
+
+The per-agent setting is saved with the run and preserved on resume. Existing runs retain their original worker and limits; starting a new run is required to use this change.
 
 Each new run defaults to **4096 MiB (4 GiB) total job memory** and **up to four concurrent delegated agents**, in addition to the coordinator. Override these per run:
 
@@ -195,7 +206,7 @@ Use `--model MODEL_ID` (not `--mode`) to select the model for both the coordinat
 
 ```bash
 auditctl run ../sdn/versa --host audit-vm --profile standard \
-  --model gpt-6-sol --timeout 7200
+  --model gpt-6-sol --timeout 120
 ```
 
 Use the exact model ID, including the `gpt-` prefix; `gtp-6-sol` is a typo. Without `--model`, Codex selects its default, which may be incompatible with your Daybreak access. auditctl does not automatically switch models or turn off Daybreak. Resume preserves the original model; changing it requires a new run.
@@ -249,10 +260,10 @@ auditctl run /path/to/project --host audit-vm --profile quick
 auditctl run /path/to/project --host audit-vm --profile standard
 
 # More detailed audit with a longer wall-clock allowance.
-auditctl run /path/to/project --host audit-vm --profile deep --timeout 7200
+auditctl run /path/to/project --host audit-vm --profile deep --timeout 120
 ```
 
-Actual duration and model usage depend on workspace size, candidate findings, and required verification; there is no fixed cost or duration multiplier between profiles. Selecting `deep` does not automatically extend the timeout. Any profile may finish incomplete if time, worker capacity, model access, or validation requirements prevent completion. The current worker permits up to 64 delegated agents and bounds each delegated session to at most 600 seconds or the remaining run time, whichever is shorter.
+Actual duration and model usage depend on workspace size, candidate findings, and required verification; there is no fixed cost or duration multiplier between profiles. Selecting `deep` does not automatically extend the timeout. Any profile may finish incomplete if time, worker capacity, model access, or validation requirements prevent completion. The current worker permits up to 64 delegated agents and bounds each delegated session to 20 minutes by default, configurable with `--agent-timeout`, or the remaining run time, whichever is shorter.
 
 Each run currently starts without prior-run ledgers. Running `quick` and then `standard` or `deep` starts a new snapshot and audit; the worker does not automatically merge or reuse the previous run's coverage. The prior-evidence behavior described by the skill becomes applicable only when that evidence is supplied through a future reconciliation feature.
 
@@ -295,19 +306,19 @@ auditctl start <run-id> --host audit-vm
 New runs save checkpoints as reports and agent results arrive. Once the service stops, the worker seals a checkpoint containing file hashes, configuration, assignment evidence, and progress. Incomplete, failed, and cancelled runs retain their uploaded source and agent working files.
 
 ```bash
-auditctl resume <run-id> --host audit-vm --timeout 7200
+auditctl resume <run-id> --host audit-vm --timeout 120
 ```
 
 Resume keeps the run ID and creates a new attempt. It verifies the source snapshot, saved evidence, original worker code, runtime pins, and configuration. A fresh coordinator reads the existing reports and completed agent replies through `read_checkpoint`, reuses valid assignments and record verification receipts, and continues unfinished work. Interrupted assignments are marked failed and must be performed again when still required. This restores saved work, not the model's interrupted reasoning or native conversation state. Final source and report validation are still mandatory.
 
-The optional timeout is a fresh execution budget for the resumed attempt; omitting it keeps the previous setting. Model, profile, memory, and concurrency remain unchanged. `--detach` starts the attempt without waiting. If service startup fails after preparation, use `start` to retry the prepared attempt. A run supports at most 32 resumptions and retains the existing 64-assignment limit across attempts.
+The optional timeout is a fresh execution budget for the resumed attempt; omitting it keeps the previous setting. Model, profile, memory, concurrency, and the per-agent timeout remain unchanged. `--detach` starts the attempt without waiting. If service startup fails after preparation, use `start` to retry the prepared attempt. A run supports at most 32 resumptions and retains the existing 64-assignment limit across attempts.
 
 Before restarting, auditctl archives the previous attempt's reports, checkpoint, job state, and available event/check/evidence logs under `attempts/attempt-N/` on the VM. New downloads use `audit-results/<project-name>-<run-id>-attempt-N/` to preserve the earlier local results. `job.json` includes attempt history; the normal download contains the latest attempt and does not bundle all archived attempts.
 
 A recorded provider policy block is never retried automatically. After provider access is actually resolved, explicitly acknowledge that when resuming:
 
 ```bash
-auditctl resume <run-id> --host audit-vm --policy-access-resolved --timeout 7200
+auditctl resume <run-id> --host audit-vm --policy-access-resolved --timeout 120
 ```
 
 The flag records your confirmation; it does not grant access or bypass provider safeguards. A repeated block ends the attempt incomplete again. Runs created before checkpoint support, or whose working files were already cleaned up, require a new run. Updating the CLI cannot add checkpoints or change the cleanup hook inside an already-running older worker.

@@ -16,6 +16,32 @@ spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
+    def test_agent_timeout_default_override_and_remaining_attempt_bound(self):
+        path, _ = self.upload()
+        self.assertEqual(worker.state(path)['agent_timeout_seconds'], 1200)
+        def fake_process(command, **kwargs):
+            Path(command[command.index('--output-last-message') + 1]).write_text('fixed reply')
+            return {'exit_code': 0, 'output': '', 'blocker': None}
+        for setting, expected in [(1200, 1200), (1800, 1800), (14400, 7200)]:
+            worker.update(path, timeout_seconds=7200, agent_timeout_seconds=setting, started_at=1000)
+            with patch.object(worker.time, 'time', return_value=1000), patch.object(worker, 'bounded_process', side_effect=fake_process) as process:
+                worker.run_delegate(path, {'purpose': 'hunter', 'task': 'fixed fixture'})
+            self.assertEqual(process.call_args.kwargs['seconds'], expected)
+        worker.update(path, started_at=970, timeout_seconds=60)
+        with patch.object(worker.time, 'time', return_value=1000), patch.object(worker, 'bounded_process', side_effect=fake_process) as process:
+            worker.run_delegate(path, {'purpose': 'hunter', 'task': 'fixed fixture'})
+        self.assertEqual(process.call_args.kwargs['seconds'], 30)
+        self.assertIn('mcp_servers.auditctl.tool_timeout_sec=120', worker.codex_args(path))
+        for value in (True, 0, 59, 14401, 1.5, '1200'):
+            with self.assertRaises(ValueError): worker.agent_timeout_seconds({'agent_timeout_seconds': value})
+
+    def test_agent_timeout_is_bound_to_checkpoint_configuration(self):
+        path, request = self.upload()
+        worker.incomplete(path, 'fixed interruption'); worker.finalize_stopped_run(path)
+        worker.update(path, agent_timeout_seconds=1800)
+        with self.assertRaisesRegex(ValueError, 'compatible final checkpoint'):
+            worker.prepare_resume(path, {'runtime_lock': request['runtime_lock']})
+
     def test_verified_finding_units_remain_candidate_without_pending_work(self):
         path, _ = self.upload()
         ledger = self.fixture_reports(path)

@@ -17,15 +17,21 @@ export function resourceOptions(options = {}) {
   if (!Number.isInteger(maxConcurrentAgents) || maxConcurrentAgents < 1 || maxConcurrentAgents > 8) throw new Error('--max-concurrent-agents must be an integer between 1 and 8');
   return { memory_mib: memoryMib, max_concurrent_agents: maxConcurrentAgents };
 }
+export function timeoutSeconds(minutes, flag = '--timeout') {
+  const value = Number(minutes);
+  if (!Number.isInteger(value) || value < 1 || value > 240) throw new Error(`${flag} must be an integer between 1 and 240 minutes`);
+  return value * 60;
+}
+
 export function runOptions(options = {}) {
   const resources = resourceOptions(options);
   const profile = options.profile ?? 'standard';
   if (!['quick', 'standard', 'deep'].includes(profile)) throw new Error('Profile must be quick, standard or deep');
-  const timeout = Number(options.timeout ?? 1800);
-  if (!Number.isInteger(timeout) || timeout < 60 || timeout > 14400) throw new Error('Timeout must be 60–14400 seconds');
+  const timeout = timeoutSeconds(options.timeout ?? 30);
+  const agentTimeout = timeoutSeconds(options.agentTimeout ?? 20, '--agent-timeout');
   const model = options.model;
   if (model !== undefined && (typeof model !== 'string' || !model || model.length > 200 || /\s|[\x00-\x1f\x7f]/u.test(model))) throw new Error('--model must be a nonempty model ID without whitespace');
-  return { ...resources, profile, timeout_seconds: timeout, ...(model !== undefined ? { model } : {}) };
+  return { ...resources, profile, timeout_seconds: timeout, agent_timeout_seconds: agentTimeout, ...(model !== undefined ? { model } : {}) };
 }
 const DOWNLOAD_NAMES = new Set(['run-metadata.json', 'architecture.md', 'coverage-ledger.json', 'findings.json', 'REPORT.md', 'FINDINGS-DETAIL.md', 'NEEDS-VALIDATION.md', 'job.json', 'manifest.json', 'runtime-lock.json', 'audit-evidence.json', 'validation.json', 'events.jsonl', 'checks.jsonl', 'checkpoint.json']);
 
@@ -135,7 +141,7 @@ export async function runAudit(host, workspace, options = {}) {
   const snapshot = await snapshotWorkspace(workspace, { hostsFile: options.hostsFile, output: options.output, maxWorkspaceMib: options.maxWorkspaceMib });
   if (!snapshot.manifest.files.length) throw new Error('Workspace contains no eligible files');
   const runId = 'run-' + randomUUID().replaceAll('-', '');
-  console.log(`Run ${runId}: ${snapshot.manifest.files.length} files, ${snapshot.manifest.total_bytes} bytes; profile ${profile}; memory ${resources.memory_mib} MiB; up to ${resources.max_concurrent_agents} concurrent agents; timeout ${timeout}s (${timeout / 60} min)`);
+  console.log(`Run ${runId}: ${snapshot.manifest.files.length} files, ${snapshot.manifest.total_bytes} bytes; profile ${profile}; memory ${resources.memory_mib} MiB; up to ${resources.max_concurrent_agents} concurrent agents; timeout ${timeout / 60} min; agent timeout ${resources.agent_timeout_seconds / 60} min`);
   await remoteRequest(host, { action: 'upload', run_id: runId, snapshot, profile, timeout_seconds: timeout, model: options.model, ...resources });
   await remoteRequest(host, { action: 'start', run_id: runId });
   console.log(`Started on VM. Reconnect with: auditctl status ${runId} --host ${options.hostAlias}`);
@@ -146,12 +152,10 @@ export async function runAudit(host, workspace, options = {}) {
 export async function resumeAudit(host, runId, options = {}) {
   const request = { action: 'resume', run_id: runId, policy_access_resolved: options.policyAccessResolved === true };
   if (options.timeout !== undefined) {
-    const timeout = Number(options.timeout);
-    if (!Number.isInteger(timeout) || timeout < 60 || timeout > 14400) throw new Error('Timeout must be 60–14400 seconds');
-    request.timeout_seconds = timeout;
+    request.timeout_seconds = timeoutSeconds(options.timeout);
   }
   const job = await remoteRequest(host, request);
-  console.log(`Resumed ${runId}: attempt ${job.attempt}; timeout ${job.timeout_seconds}s (${job.timeout_seconds / 60} min)`);
+  console.log(`Resumed ${runId}: attempt ${job.attempt}; timeout ${job.timeout_seconds / 60} min`);
   console.log(`Reconnect with: auditctl status ${runId} --host ${options.hostAlias}`);
   if (options.detach) return job;
   return waitForRun(host, runId, job.timeout_seconds, options);

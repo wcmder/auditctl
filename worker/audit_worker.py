@@ -47,6 +47,18 @@ def job_memory(path):
     return current.get('memory_mib', current.get('aggregate_limits', {}).get('memory_bytes', 1024 ** 3) // (1024 ** 2)) * 1024 ** 2
 
 
+def agent_timeout_seconds(values):
+    seconds = values.get('agent_timeout_seconds', 1200)
+    if type(seconds) is not int or not 60 <= seconds <= 14400:
+        raise ValueError('agent_timeout_seconds must be an integer between 60 and 14400')
+    return seconds
+
+
+def remaining_seconds(path):
+    current = state(path)
+    return max(1, int(current['timeout_seconds'] - (time.time() - current.get('started_at', time.time()))))
+
+
 class UserCancelled(Exception):
     pass
 
@@ -515,7 +527,7 @@ def agent_slot(path):
     directory = path / 'control' / 'slots'
     directory.mkdir(exist_ok=True, mode=0o700)
     limit = state(path).get('max_concurrent_agents', 1)
-    deadline = time.monotonic() + 600
+    deadline = time.monotonic() + remaining_seconds(path)
     while True:
         for index in range(limit):
             fd = os.open(directory / (str(index) + '.lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -550,7 +562,7 @@ def delegate_batch(path, args):
     directory = path / 'control' / ('batch-' + uuid.uuid4().hex)
     directory.mkdir(mode=0o700)
     children = []
-    deadline = time.monotonic() + 610
+    deadline = time.monotonic() + remaining_seconds(path) + 10
     try:
         for index, task in enumerate(tasks):
             request = directory / (str(index) + '.json')
@@ -628,9 +640,9 @@ def run_delegate(path, args):
         prompt += '\nIndependently challenge this exact record. Read its source trace via read_source. Return the required JSON decision, fingerprint and record_sha256 below. '
         prompt += 'verified means this record is accurate at its stated verdict, not that every needs_validation record is a confirmed vulnerability.\n'
         prompt += json.dumps({'record': record, 'record_sha256': assignment['record_sha256']})
-    remaining = max(1, int(state(path)['timeout_seconds'] - (time.time() - state(path).get('started_at', time.time()))))
+    remaining = remaining_seconds(path)
     result = bounded_process(cli, cwd=path / 'control', env={'HOME': str(Path.home()), 'PATH': PATH_ENV}, input_data=prompt.encode(),
-                             seconds=min(remaining, 600), limit=2 * 1024 * 1024 - 4096, output_policy='tail')
+                             seconds=min(remaining, agent_timeout_seconds(state(path))), limit=2 * 1024 * 1024 - 4096, output_policy='tail')
     failure = model_failure(result) if result['exit_code'] or result['blocker'] else transport_failure(result['output'])
     if failure:
         assignment.update(status='failed', reason=str(failure), reason_code=failure.code)
@@ -993,7 +1005,10 @@ def prune_workers():
 
 
 def checkpoint_config(current):
-    return {key: current.get(key) for key in ('profile', 'model', 'memory_mib', 'max_concurrent_agents', 'worker')}
+    config = {key: current.get(key) for key in ('profile', 'model', 'memory_mib', 'max_concurrent_agents', 'worker')}
+    if 'agent_timeout_seconds' in current:
+        config['agent_timeout_seconds'] = current['agent_timeout_seconds']
+    return config
 
 
 def checkpoint_files(path):
@@ -1229,7 +1244,7 @@ def codex_args(path, role='coordinator'):
         'shell_environment_policy.inherit': 'none', 'agents.enabled': False,
         'mcp_servers.auditctl.command': '/usr/bin/python3',
         'mcp_servers.auditctl.args': [worker, '--mcp', str(path), role],
-        'mcp_servers.auditctl.required': True, 'mcp_servers.auditctl.tool_timeout_sec': 660,
+        'mcp_servers.auditctl.required': True, 'mcp_servers.auditctl.tool_timeout_sec': state(path).get('timeout_seconds', 1800) + 60,
         'mcp_servers.auditctl.default_tools_approval_mode': 'approve'
     }
     for tool in ('read_source', 'read_skill', 'delegate', 'delegate_batch', 'read_checkpoint'):
@@ -1269,6 +1284,7 @@ Sandbox stdout is the only retained check evidence; do not retain or promote san
 If a check cannot fit these controls, mark its source-grounded lead needs_validation without severity.
 Concurrency limit: ''' + str(job.get('max_concurrent_agents', 1)) + ''' delegated agents. Batch independent recon, hunters, critics, or verifiers up to this limit. Do not batch dependent verification stages.
 Attempt execution budget: ''' + str(job['timeout_seconds']) + ''' seconds shared by all coordinator passes. The worker enforces the actual deadline; do not invent a shorter budget.
+Each delegated agent may run for at most ''' + str(agent_timeout_seconds(job)) + ''' seconds, further bounded by the remaining attempt time.
 Run ID: ''' + path.name + '''. Profile: ''' + job['profile'] + '''. Source commit, dirty status, snapshot digest and exact file hashes are supplied by list_files.
 ''' + ('Reuse the retained ledger from this run; disclose earlier attempt failures and the excluded-file coverage gap.' if job.get('attempt', 0) else 'There are no prior ledgers in this run; explicitly disclose this and the excluded-file coverage gap.') + '''
 The hard worker capacity is 64 delegated assignments across all attempts; there is no additional user agent-count budget. A wall-clock timeout may terminate this run; write metadata and coverage progressively.
@@ -1455,6 +1471,7 @@ def upload(request):
         for directory in ('source', 'control', 'reports'):
             (path / directory).mkdir(mode=0o700)
         resources = resource_settings(request)
+        agent_timeout = agent_timeout_seconds(request)
         manifest = request['snapshot']['manifest']
         if manifest.get('snapshot_sha256') != record_hash(manifest['files']):
             raise ValueError('Upload snapshot digest does not match its file manifest')
@@ -1504,7 +1521,7 @@ def upload(request):
             if type(timeout) is not int or not 60 <= timeout <= 14400:
                 raise ValueError('Timeout must be between 60 and 14400 seconds')
             atomic_json(path / 'job.json', {'run_id': run_id, 'status': 'uploaded', 'worker': str(worker), 'profile': profile,
-                                         'model': request.get('model'), 'timeout_seconds': timeout, 'created_at': time.time(),
+                                         'model': request.get('model'), 'timeout_seconds': timeout, 'agent_timeout_seconds': agent_timeout, 'created_at': time.time(),
                                          'checkpoint_version': 1, 'attempt': 0, **resources})
         doctor(path)
         return state(path)

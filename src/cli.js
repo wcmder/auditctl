@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { provisionScript, prepareWorkerScript } from './provision.js';
 import { promptPassword } from './password.js';
-import { snapshotWorkspace, runAudit, resumeAudit, remoteRequest, fetchRun, validRunId, resourceOptions, runOptions } from './pipeline.js';
+import { snapshotWorkspace, runAudit, resumeAudit, remoteRequest, fetchRun, validRunId, runOptions } from './pipeline.js';
 
 const help = `auditctl — remote security audit setup
 
@@ -26,12 +26,14 @@ const help = `auditctl — remote security audit setup
   auditctl run WORKSPACE --host NAME [--profile standard] [--detach] [--dry-run]
   auditctl status RUN_ID --host NAME
   auditctl start RUN_ID --host NAME
-  auditctl resume RUN_ID --host NAME [--timeout SECONDS] [--detach] [--policy-access-resolved]
+  auditctl resume RUN_ID --host NAME [--timeout MINUTES] [--detach] [--policy-access-resolved]
   auditctl logs RUN_ID --host NAME
   auditctl fetch RUN_ID --host NAME [--output PATH]
   auditctl cancel RUN_ID --host NAME
 
-Options: --hosts-file PATH (default: ./hosts.json), --model MODEL, --timeout SECONDS,
+Options: --hosts-file PATH (default: ./hosts.json), --model MODEL,
+         --timeout MINUTES (default: 30, range: 1–240),
+         --agent-timeout MINUTES (default: 20, range: 1–240),
          --max-workspace-mib N (default: 64, maximum: 128),
          --memory-mib N (default: 4096), --max-concurrent-agents N (default: 4),
          --profile quick|standard|deep, --output PATH, --details, --json, --help
@@ -45,7 +47,7 @@ export async function main(args = process.argv.slice(2)) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     host: { type: 'string' }, 'hosts-file': { type: 'string' },
     'key-file': { type: 'string' }, 'public-key-file': { type: 'string' }, 'dry-run': { type: 'boolean' }, help: { type: 'boolean' },
-    profile: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' },
+    profile: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' }, 'agent-timeout': { type: 'string' },
     'memory-mib': { type: 'string' }, 'max-concurrent-agents': { type: 'string' },
     'policy-access-resolved': { type: 'boolean' },
     output: { type: 'string' }, detach: { type: 'boolean' }, json: { type: 'boolean' }, details: { type: 'boolean' }, 'max-workspace-mib': { type: 'string' }
@@ -54,7 +56,7 @@ export async function main(args = process.argv.slice(2)) {
   if (['preview', 'run', 'start', 'resume', 'status', 'logs', 'fetch', 'cancel'].includes(positionals[0])) {
     const [action, target, ...extra] = positionals;
     if (!target || extra.length) throw new Error('Supply exactly one workspace path or run ID');
-    const resources = { memoryMib: values['memory-mib'], maxConcurrentAgents: values['max-concurrent-agents'] };
+    const resources = { memoryMib: values['memory-mib'], maxConcurrentAgents: values['max-concurrent-agents'], agentTimeout: values['agent-timeout'] };
     if (action === 'run') runOptions({ ...resources, profile: values.profile, timeout: values.timeout, model: values.model });
     if (values['dry-run'] && !['preview', 'run'].includes(action)) throw new Error('--dry-run is supported for preview/run, not ' + action);
     if (action === 'preview' || values['dry-run']) {
@@ -67,7 +69,7 @@ export async function main(args = process.argv.slice(2)) {
         }
         console.log('Git ignore rules and built-in credential exclusions applied. Symlinks and submodules are rejected.');
         if (values['dry-run']) console.log('Dry run: no VM connection or model request.');
-        if (values['dry-run'] && action === 'run') console.log(JSON.stringify(resourceOptions(resources)));
+        if (values['dry-run'] && action === 'run') console.log(JSON.stringify(runOptions({ ...resources, profile: values.profile, timeout: values.timeout, model: values.model })));
       }
       return;
     }
@@ -79,7 +81,7 @@ export async function main(args = process.argv.slice(2)) {
     } else {
       if (!validRunId(target)) throw new Error('Invalid run ID');
       if (action === 'resume') {
-        if (values.model || values.profile || values['memory-mib'] || values['max-concurrent-agents']) throw new Error('Resume preserves the original model, profile, memory and concurrency; only timeout may change');
+        if (values.model || values.profile || values['memory-mib'] || values['max-concurrent-agents'] || values['agent-timeout'] !== undefined) throw new Error('Resume preserves the original model, profile, memory, concurrency and agent timeout; only overall timeout may change');
         await resumeAudit(host, target, { timeout: values.timeout, detach: values.detach, output: values.output,
           hostAlias: values.host, policyAccessResolved: values['policy-access-resolved'] });
       } else if (action === 'fetch') console.log(JSON.stringify(await fetchRun(host, target, values.output), null, 2));

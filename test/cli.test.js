@@ -28,10 +28,13 @@ test('linked command works and run dry-run needs neither host nor credentials', 
     const source = join(directory, 'source');
     await mkdir(source);
     await writeFile(join(source, 'fixture.txt'), 'fixture');
-    for (const args of [['--profile', 'invalid'], ['--timeout', '0'], ['--model', '']]) {
+    for (const args of [['--profile', 'invalid'], ['--timeout', '0'], ['--agent-timeout', '0'], ['--model', '']]) {
       await assert.rejects(run(process.execPath, [entry, 'run', source, '--dry-run', ...args]));
     }
     assert.match(await run(process.execPath, [entry, 'run', source, '--dry-run']), /no VM connection or model request/);
+    const converted = await run(process.execPath, [entry, 'run', source, '--dry-run', '--timeout', '120', '--agent-timeout', '30']);
+    assert.match(converted, /"agent_timeout_seconds":1800/);
+    assert.match(converted, /"timeout_seconds":7200/);
     await assert.rejects(run(process.execPath, [entry, 'cancel', 'run-' + '1'.repeat(32), '--dry-run']), /not cancel/);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

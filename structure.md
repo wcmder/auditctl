@@ -78,6 +78,8 @@ Keep gateway, authentication, filesystem, and lifecycle decisions in their ownin
 
 - Give each assignment a unique identity and separate controller files. Publish its directory only after the initial assignment record exists, so status and checkpoint readers cannot see a partial assignment.
 - Enforce the concurrency limit with process-held slots, not only with prompt instructions or batch size.
+- CLI `--timeout` and `--agent-timeout` accept whole minutes (1–240), including overall timeout on resume. Convert exactly once at the CLI/pipeline boundary; worker requests, state, checkpoints and enforcement retain seconds. Do not guess whether a numeric input means minutes or seconds.
+- Persist and validate the per-agent timeout locally and on the VM. Bound every delegated session by both its configured limit and the overall time remaining. Batch/slot waits and MCP timeouts must accommodate configured execution without restoring a hidden shorter ceiling; preserve the per-agent setting in checkpoint configuration.
 - Batch independent tasks. Preserve ordering when a task depends on a previous result, particularly candidate and final record verification.
 - In standard/deep audits, accepted critic discoveries or reassignments must return to the work queue. A critic being called “final” is not a reason to defer available source or stop after two waves.
 - Enforce continuation in the worker, not only in the coordinator prompt. After a successful coordinator exit, derive pending planned, in-progress, candidate, and deferred work from the ledger and uploaded source. Pending in-snapshot work prevents completion and requires another coordinator pass while execution time and mandatory agent reserves remain.
@@ -117,8 +119,8 @@ Keep gateway, authentication, filesystem, and lifecycle decisions in their ownin
 | Whole-job memory | 4096 MiB default; configurable from 512 to 65536 MiB |
 | Concurrent delegated agents | 4 default; configurable from 1 to 8, excluding the coordinator |
 | Whole-job CPU / swap / tasks | One CPU quota; zero swap; 256 tasks |
-| Coordinator execution budget | 1800 seconds default; configurable from 60 to 14400 seconds per attempt |
-| Delegated session | At most 600 seconds or the remaining attempt budget |
+| Coordinator execution budget | 30 minutes default; configurable from 1 to 240 minutes per attempt |
+| Delegated session | 20 minutes default; configurable from 1 to 240 minutes with `--agent-timeout`; bounded by the remaining attempt budget |
 | Delegated assignments / resumptions | 64 assignments across the run; at most 32 resumptions |
 | Sandbox scratch / wall time / CPU | 64 MiB; 30 seconds; 20 CPU seconds |
 | Sandbox address space / processes | 768 MiB per process; 64 processes in its user namespace |
@@ -171,7 +173,7 @@ Only the worker may mark the job completed after its independent final checks. A
 - Reuse completed work only where its evidence remains valid. Do not treat earlier verification as approval of changed records.
 - Default local result folders use the manifest project name before the run ID, with an attempt suffix on resumed downloads. Sanitize project labels to one bounded path component; preserve explicit output paths and never rename existing results automatically.
 - Archive the prior attempt before editing its state. Keep downloads from resumed attempts separate from previous local results and refuse overwrites.
-- A resumed attempt may receive a new timeout. Preserve its original model, profile, memory, concurrency, and worker; incompatible changes require a new run.
+- A resumed attempt may receive a new timeout. Preserve its original model, profile, memory, concurrency, per-agent timeout, and worker; incompatible changes require a new run.
 - Retain source and controller files for incomplete, failed, and cancelled runs. They do not automatically expire.
 - Remove source and controller working directories only after successful completion and evidence preservation. Keep reports, manifests, checkpoints, logs, validation, and job history available.
 - Delete shared worker code only when no uncleaned run references it. Synchronize worker publication and pruning so pending or retained jobs cannot lose their worker.

@@ -99,7 +99,7 @@ Preview and run use the same selection helper. A run takes a fresh snapshot, so 
 
 The local CLI:
 
-1. Validates the profile, timeout, memory, concurrency, and workspace limits, and records the selected model.
+1. Validates the profile, timeout, memory, concurrency, and workspace limits, and records the selected model. Both CLI timeout settings accept whole minutes; the pipeline converts them to seconds for worker requests, stored state and enforcement. Overall timeout overrides on resume use the same conversion.
 2. Reads selected current file contents, including uncommitted changes.
 3. Builds a manifest containing relative paths, sizes, SHA-256 hashes, source commit, dirty state, exclusions, and a snapshot digest.
 4. Assigns a unique ID such as `run-7f362c718ad94fd49f3ab1338d6a9723`.
@@ -242,7 +242,7 @@ Candidate verifiers independently challenge proposed findings and their evidence
 
 Delegated agents receive their focused task and the restricted worker tools. They cannot write shared reports, delegate further, or read checkpoint replies from other agents. Checkpoint inspection is reserved for the coordinator so independent reviews do not gain access to prior agent replies through that tool. Native Codex collaboration is disabled; delegation is implemented by auditctl's worker.
 
-Each delegated session is bounded to 600 seconds or the remaining run time, whichever is shorter. The worker permits up to 64 delegated assignments in total. `delegate_batch` runs up to four independent agents concurrently by default and returns their results together in input order. Process-held file locks enforce the shared slot limit across delegated processes. The MCP call waits for the batch, while each agent has its own MCP bridge for source reads and checks. The coordinator remains separate from these delegated slots.
+Each delegated session defaults to a 20-minute limit, configurable from 1 to 240 minutes when creating a run. Its actual budget is the smaller of that setting and the overall attempt time remaining. Batch waits and the MCP request timeout accommodate the overall remaining budget rather than imposing the old ten-minute ceiling. An agent timeout is an explicit failure and stops the audit incomplete. The worker permits up to 64 delegated assignments in total. `delegate_batch` runs up to four independent agents concurrently by default and returns their results together in input order. Process-held file locks enforce the shared slot limit across delegated processes. The MCP call waits for the batch, while each agent has its own MCP bridge for source reads and checks. The coordinator remains separate from these delegated slots.
 
 Each run records its configured concurrency limit (1–8 delegated agents, default 4) and whole-job memory limit (512–65536 MiB, default 4096). Setting concurrency to 1 makes delegation sequential. Independent recon, hunting, or review tasks can share a batch; verification stages that depend on earlier records remain ordered. All concurrent work shares the job's memory, CPU, and task limits; concurrency does not increase those limits. Settings are stored with the run and do not alter already-running jobs.
 
@@ -345,7 +345,7 @@ Event logs are normally saved after the coordinator session ends; early cancella
 
 ### Resume from a checkpoint
 
-An explicit resume request continues a retained incomplete or cancelled run. The worker requires the old service to have stopped and verifies the sealed checkpoint's source, report and assignment file hashes, original worker, runtime pins, and immutable configuration. The timeout can change and starts a fresh budget for the new attempt; model, profile, memory, and concurrency stay fixed.
+An explicit resume request continues a retained incomplete or cancelled run. The worker requires the old service to have stopped and verifies the sealed checkpoint's source, report and assignment file hashes, original worker, runtime pins, and immutable configuration. The timeout can change and starts a fresh budget for the new attempt; model, profile, memory, concurrency, and the per-agent timeout stay fixed.
 
 The worker archives the previous attempt under `attempts/attempt-N/` before preparing a new attempt under the same run ID. A fresh coordinator uses `read_checkpoint` to discover completed assignments, read their paged replies, and reuse valid evidence while finishing the remaining work. Existing reports are drafts until final validation passes again. This restores durable files and receipts, not an interrupted model conversation. Resumed downloads use `audit-results/<project-name>-<run-id>-attempt-N/`.
 

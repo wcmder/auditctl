@@ -1,12 +1,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatProgress, resourceOptions, runOptions } from '../src/pipeline.js';
+import { formatProgress, resourceOptions, runOptions, timeoutSeconds } from '../src/pipeline.js';
 
 test('run validation rejects invalid profiles, budgets and empty explicit model IDs', () => {
   assert.equal(runOptions({ model: 'gpt-6-sol' }).model, 'gpt-6-sol');
   for (const model of ['', ' gpt-6-sol', 'gpt-6-sol\n', 42, null]) assert.throws(() => runOptions({ model }), /model/);
   assert.throws(() => runOptions({ profile: 'unknown' }), /Profile/);
-  assert.throws(() => runOptions({ timeout: '0' }), /Timeout/);
+  assert.throws(() => runOptions({ timeout: '0' }), /timeout/);
+  assert.equal(runOptions().timeout_seconds, 1800);
+  assert.equal(runOptions({ timeout: '120' }).timeout_seconds, 7200);
+  assert.equal(runOptions().agent_timeout_seconds, 1200);
+  assert.equal(runOptions({ agentTimeout: '30' }).agent_timeout_seconds, 1800);
+  assert.equal(timeoutSeconds('1'), 60);
+  assert.equal(timeoutSeconds('240'), 14400);
+  for (const value of ['0', '241', '7200', '1.5', 'bad']) {
+    assert.throws(() => runOptions({ agentTimeout: value }), /agent-timeout/);
+    assert.throws(() => runOptions({ timeout: value }), /timeout/);
+    assert.throws(() => timeoutSeconds(value), /minutes/);
+  }
 });
 
 test('run resources default to 4 GiB and four agents with validated overrides', () => {
