@@ -67,6 +67,35 @@ assert len(passes)==3 and passes[-1]<=passes[0],passes
         assert worker.state(continuation).get('cleanup', {}).get('completed_at'),worker.state(continuation)
         assert json.loads((continuation/'continuation-result.json').read_text())['passes']==3
 
+        final_cancel_script = '''import pathlib,sys
+ns={'__name__':'trusted_fixture'}
+exec(''' + repr(original_worker) + ''',ns)
+p=pathlib.Path(sys.argv[2]);ns['ROOT']=p.parent.parent
+original=ns['bounded_process']
+def fixed_process(command,**kwargs):
+ if 'exec' in command:return {'exit_code':0,'output':'','blocker':None}
+ return original(command,**kwargs)
+def final_validation(path):
+ ns['update'](path,status='cancelling',cancel_requested=True)
+ return {'valid':True,'errors':[]}
+ns['bounded_process']=fixed_process;ns['runtime_check']=lambda path:{}
+ns['authentication_preflight']=lambda path:{'status':'passed','fixture':True}
+ns['validate_reports']=final_validation
+ns['audit_job'](p)
+assert ns['state'](p)['status']=='cancelled',ns['state'](p)
+'''
+        final_cancel = fixture(final_cancel_script)
+        worker.rpc({'action': 'start', 'run_id': final_cancel.name})
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if (final_cancel / 'checkpoint.json').exists() and json.loads((final_cancel / 'checkpoint.json').read_text()).get('sealed'):
+                break
+            time.sleep(0.1)
+        assert worker.state(final_cancel)['status'] == 'cancelled', worker.state(final_cancel)
+        assert json.loads((final_cancel / 'checkpoint.json').read_text())['sealed']
+        assert (final_cancel / 'source').is_dir() and (final_cancel / 'control').is_dir()
+        assert not worker.state(final_cancel).get('cleanup')
+
         fork_probe = '''import os,signal,time,json
 fds=[os.open('/dev/null',os.O_RDONLY) for _ in range(90)]
 for fd in fds: os.close(fd)
@@ -94,13 +123,20 @@ p=pathlib.Path(sys.argv[2]);ns['ensure_job_limits'](p)
 stop=threading.Event();threads=[threading.Thread(target=stop.wait) for _ in range(70)]
 for t in threads:t.start()
 try:
+ ns['update'](p,sandbox_cpu_seconds=2,sandbox_wall_seconds=4)
+ cpu=ns['sandbox_check'](p,'python3 -I -S -c '+shlex.quote('import resource; assert resource.getrlimit(resource.RLIMIT_CPU)==(2,2); print("CPU_LIMIT_OK",flush=True); exec("while True: pass")'))
+ assert cpu['exit_code'] in (-9,137) and 'CPU_LIMIT_OK' in cpu['output'],cpu
+ ns['update'](p,sandbox_cpu_seconds=120,sandbox_wall_seconds=1)
+ wall=ns['sandbox_check'](p,'python3 -I -S -c '+shlex.quote('import time; time.sleep(3)'))
+ assert wall['exit_code']==124,wall
+ ns['update'](p,sandbox_cpu_seconds=120,sandbox_wall_seconds=180)
  command='python3 -I -S -c '+shlex.quote(''' + repr(fork_probe) + ''')
  old=ns['sandbox_command'](p/'source',command);old.remove('--nproc=64');old.insert(old.index('--'),'--nproc=64')
  before=ns['bounded_process'](old,env={},seconds=10)
  assert before['exit_code'] and 'namespace failed' in before['output'],before
  after=ns['sandbox_check'](p,command)
  assert after['exit_code']==0 and not after['blocker'],after
- (p/'sandbox-load.json').write_text(json.dumps({'before':before,'after':after}))
+ (p/'sandbox-load.json').write_text(json.dumps({'before':before,'after':after,'cpu_limit':cpu,'wall_limit':wall}))
  ns['update'](p,status='completed')
 finally:
  stop.set()
@@ -172,13 +208,15 @@ root=pathlib.Path('/sys/fs/cgroup')/group.lstrip('/')
 (p/'kernel.json').write_text(json.dumps({name:(root/name).read_text().strip() for name in ('memory.max','memory.swap.max','pids.max','cpu.max')}))
 time.sleep(90)
 '''
-        running = fixture(sleeper, memory_mib=2048, max_concurrent_agents=2)
+        running = fixture(sleeper, memory_mib=2048, max_concurrent_agents=2, cpu_percent=200)
         worker.rpc({'action': 'start', 'run_id': running.name})
         deadline = time.monotonic() + 10
         while not (running / 'kernel.json').exists() and time.monotonic() < deadline:
             time.sleep(0.1)
         kernel = json.loads((running / 'kernel.json').read_text())
-        worker.check_cgroup_values(kernel, 2 * 1024 ** 3)
+        worker.check_cgroup_values(kernel, 2 * 1024 ** 3, cpu_percent=200)
+        quota, period = map(int, kernel['cpu.max'].split())
+        assert quota == 2 * period, kernel
         assert worker.rpc({'action': 'cancel', 'run_id': running.name})['status'] == 'cancelled'
         assert worker.rpc({'action': 'fetch', 'run_id': running.name})['files']
         assert (running / 'source').exists() and (running / 'control').exists()
@@ -215,12 +253,12 @@ time.sleep(90)
         assert resumed['status'] == 'incomplete' and resumed['attempt'] == 1, resumed
         assert (failed / 'attempts' / 'attempt-0' / 'checkpoint.json').exists()
         assert worker.verify_source(failed)
-        return {'aggregate_limits': parallel_result['kernel'], 'custom_memory_bytes': int(kernel['memory.max']),
+        return {'aggregate_limits': parallel_result['kernel'], 'custom_memory_bytes': int(kernel['memory.max']), 'custom_cpu_percent': 200,
                 'parallel_agents': parallel_result['agents'], 'running_cancel': 'passed', 'queued_cancel': 'passed',
                 'failed_service_recovery': 'passed', 'fetch_incomplete': 'passed', 'failure_retention': 'passed',
-                'checkpoint_resume': 'passed', 'normal_exit_cleanup': 'passed',
+                'checkpoint_resume': 'passed', 'normal_exit_cleanup': 'passed', 'final_validation_cancel_retention': 'passed',
                 'sandbox_under_controller_load': 'passed', 'sandbox_process_limit': 'passed',
-                'sandbox_large_file_and_descriptors': 'passed', 'worker_coverage_continuation': 'passed', 'model_requests': 0}
+                'sandbox_large_file_and_descriptors': 'passed', 'sandbox_configured_time_limits': 'passed', 'worker_coverage_continuation': 'passed', 'model_requests': 0}
     finally:
         for unit in units:
             worker.bounded_process(['/usr/bin/systemctl', '--user', 'stop', unit], env=worker.systemd_env(), seconds=20)

@@ -206,8 +206,22 @@ Each new run defaults to **4096 MiB (4 GiB) total job memory** and **up to four 
 
 ```bash
 auditctl run /path/to/project --host audit-vm --profile standard \
-  --model gpt-6-sol --memory-mib 4096 --max-concurrent-agents 4
+  --model gpt-6-sol --memory-mib 4096 --max-concurrent-agents 4 --cpu-percent 400
 ```
+
+`--cpu-percent` sets the shared CPU quota for the entire job: default 100 (one core), allowed range 1–6400. A value of 400 allows up to four cores across the coordinator, agents, MCP processes and sandbox checks; it does not allocate four cores per agent or exceed the VM's available capacity. CPU quota exhaustion throttles execution rather than killing it. Choose a quota appropriate to the VM's vCPU count. The quota appears in the run summary, is saved in job state, and stays fixed on resume.
+
+Sandbox checks default to 180 seconds wall time per call and 120 CPU seconds per process, with 768 MiB address space per process, 64 processes and 64 MiB scratch. Raising the whole-job quota does not remove those limits. These bounds stop runaway local checks; remote model/network waits are not accelerated by extra VM CPU.
+
+Configure these independently with `--sandbox-cpu-seconds` and `--sandbox-wall-seconds` (whole seconds, range 1–3600 each). For example:
+
+```bash
+auditctl run /path/to/project --host audit-vm --model gpt-6-sol \
+  --sandbox-cpu-seconds 240 --sandbox-wall-seconds 300
+```
+
+CPU time is cumulative per process, not elapsed time. The wall limit covers the entire check; agent and overall attempt deadlines may stop it sooner. The external watchdog follows the configured wall limit with bounded termination grace instead of the former 35-second ceiling. Effective check limits are recorded with check results. Both settings are fixed on resume; existing workers retain their old limits. The trusted readiness probe keeps its separate short 20-CPU-second/30-wall-second policy.
+
 
 `--memory-mib` accepts integers from 512 to 65536; `--max-concurrent-agents` accepts 1 to 8 (default: 4). Memory covers the entire job, not each agent. The coordinator uses `delegate_batch` to run independent assignments concurrently and `delegate` for individual tasks. Worker-held process locks enforce the concurrency ceiling; dependent review stages still wait for their inputs. Set concurrency to 1 for sequential delegation. More concurrency can overlap model requests but shares the job's CPU and memory limits. Settings are recorded in `job.json` and apply to new runs; existing jobs retain their settings.
 
@@ -326,7 +340,7 @@ auditctl resume <run-id> --host audit-vm --timeout 120
 
 Resume keeps the run ID and creates a new attempt. It verifies the source snapshot, saved evidence, original worker code, runtime pins, and configuration. A fresh coordinator reads the existing reports and completed agent replies through `read_checkpoint`, reuses valid assignments and record verification receipts, and continues unfinished work. Interrupted assignments are marked failed and must be performed again when still required. This restores saved work, not the model's interrupted reasoning or native conversation state. Final source and report validation are still mandatory.
 
-The optional timeout is a fresh execution budget for the resumed attempt; omitting it keeps the previous setting. Model, profile, memory, concurrency, and the per-agent timeout remain unchanged. `--detach` starts the attempt without waiting. If service startup fails after preparation, use `start` to retry the prepared attempt. A run supports at most 32 resumptions and retains the existing 64-assignment limit across attempts.
+The optional timeout is a fresh execution budget for the resumed attempt; omitting it keeps the previous setting. Model, profile, memory, CPU quota, concurrency, sandbox limits, and the per-agent timeout remain unchanged. `--detach` starts the attempt without waiting. If service startup fails after preparation, use `start` to retry the prepared attempt. A run supports at most 32 resumptions and retains the existing 64-assignment limit across attempts.
 
 Before restarting, auditctl archives the previous attempt's reports, checkpoint, job state, and available event/check/evidence logs under `attempts/attempt-N/` on the VM. New downloads use `audit-results/<project-name>-<run-id>-attempt-N/` to preserve the earlier local results. `job.json` includes attempt history; the normal download contains the latest attempt and does not bundle all archived attempts.
 
@@ -344,9 +358,9 @@ A provider-blocked or otherwise incomplete audit is not restartable with `start`
 
 Codex's native shell, user configuration, hooks, plugins, apps, and native subagent execution are disabled for audit runs. The worker checks the runtime's tool inventory before making a model request. The coordinator uses a trusted MCP bridge for source reads, skill reads, report writes, and delegation. Each delegated agent is a fresh Codex process with read/check capabilities; only the coordinator can write shared reports or delegate further. Verifier assignments receive the exact proposed record, its hash, and a structured reply contract. Source and skill readers return continuation line/column offsets and `truncated` explicitly; long lines can be read completely without losing their tails.
 
-Every job runs as a persistent systemd user service with aggregate limits covering the coordinator, delegated agents, MCP processes, and target checks: **4 GiB memory by default (configurable with `--memory-mib`), zero swap, 256 tasks, and 100% CPU quota (one CPU)**. Kernel cgroup values are checked against the job's configured memory limit before target execution. The service also has a maximum runtime and kills its entire control group on stop. A machine without these controls fails preflight.
+Every job runs as a persistent systemd user service with aggregate limits covering the coordinator, delegated agents, MCP processes, and target checks: **4 GiB memory by default (configurable with `--memory-mib`), zero swap, 256 tasks, and 100% CPU quota by default (one CPU, configurable with `--cpu-percent`)**. Kernel cgroup values are checked against the job's configured memory and CPU limits before target execution. The service also has a maximum runtime and kills its entire control group on stop. A machine without these controls fails preflight.
 
-Target code runs only through `sandbox_exec`, in a fresh Bubblewrap namespace: external networking is disabled, source and toolchain are read-only, credentials and the host home are absent, and environment variables come from an explicit allowlist. Each check gets a disposable 64 MiB scratch filesystem, a 30-second wall limit, 20 CPU seconds, 768 MiB address space per process, at most 64 processes for the sandbox user namespace. auditctl does not set descriptor or individual-file size limits; inherited OS limits and the total scratch capacity still apply. The process limit is applied inside the sandbox user namespace so controller threads do not prevent namespace creation. Only bounded stdout evidence is retained; scratch files are discarded. Checks that cannot fit these controls must remain `needs_validation`.
+Target code runs only through `sandbox_exec`, in a fresh Bubblewrap namespace: external networking is disabled, source and toolchain are read-only, credentials and the host home are absent, and environment variables come from an explicit allowlist. Each check gets a disposable 64 MiB scratch filesystem, a 180-second wall limit and 120 CPU seconds per process by default, 768 MiB address space per process, at most 64 processes for the sandbox user namespace. auditctl does not set descriptor or individual-file size limits; inherited OS limits and the total scratch capacity still apply. The process limit is applied inside the sandbox user namespace so controller threads do not prevent namespace creation. Only bounded stdout evidence is retained; scratch files are discarded. Checks that cannot fit these controls must remain `needs_validation`.
 
 The VM controller needs model network access; target check processes do not receive that access or the controller's credentials. Source is never run during local snapshot creation or upload. Target tests cannot download dependencies. The supported toolchain is what provisioning installed; tests requiring other runtimes may need validation rather than execution.
 
@@ -400,7 +414,7 @@ npm run test:vm -- --host audit-vm
 
 ## Model service failures
 
-Failed delegated sessions append their bounded process-output tail to `events.jsonl`, labeled with agent ID, purpose, exit code and reason code. Plain startup errors are included in the failure message when available. Older worker versions discarded those tails, so a generic exit code with an empty agent reply may not be diagnosable from a retained older run. A successful authentication probe does not establish that subsequent delegate startup or provider access will succeed.
+Failed delegated sessions append their bounded process-output tail to `events.jsonl`, labeled with agent ID, purpose, exit code and reason code. This includes unreadable/malformed replies and failed verifier checks even when the model process exits successfully. Plain startup errors are included in the failure message when available. Older worker versions discarded those tails, so a generic exit code with an empty agent reply may not be diagnosable from a retained older run. A successful authentication probe does not establish that subsequent delegate startup or provider access will succeed.
 
 auditctl explicitly passes `-c daybreak=true` to both coordinator and delegated Codex commands. This works with user configuration disabled and requires approved Daybreak access on the VM's authenticated account/workspace or API project. Updating the local worker applies this setting to new runs; existing runs and checkpoint resumes retain their original worker code.
 

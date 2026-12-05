@@ -1,5 +1,100 @@
 # Complete workspace compliance check
 
+## Current review — December 5, 2026
+
+**Updated result: C-04, C-05 and C-06 are fixed and verified.** The initial scan identified three defects despite a passing baseline. Their pre-fix observations remain below for traceability; subsequent remediation is recorded here. This section supersedes earlier conclusions below; historical findings and inventory hashes remain historical.
+
+### Remediation verified
+
+- C-04: completion now checks cancellation, attempt identity, controller PID and validating state while holding the publication lock. Accepted cancellation takes the cancelled path; a stale controller cannot complete a newer attempt. Unit regressions cover both cases. A real VM service fixture confirmed cancellation during final validation preserves source/control and a sealed checkpoint after service stop.
+- C-05: process, transport, unreadable/malformed reply and invalid-verification failures now use one recorder. It retains the already-bounded session tail with trusted identity, timing, reason and truncation metadata. Regressions verify missing replies, malformed JSON, invalid verification and exported events.
+- C-06: policy errors take precedence after scanning every current-attempt assignment. Regression coverage verifies both enumeration orders, rejection without acknowledgement, successful acknowledged recovery and exclusion of prior-attempt failures. Existing authentication-only recovery coverage still passes.
+- Verification: all **38 Node test groups passed**, including the expanded Python suite. Real VM integration checks passed, including `final_validation_cancel_retention`, ordinary cancellation/recovery, checkpoint resume, concurrency, resource controls and cleanup. Parsing, documentation and whitespace checks passed. No live model requests were made.
+- Revised 33-file code inventory SHA-256: `842304ea56f4b8e67a13b696476c1859fb9897fe6108a9ce05c939a097dccb23`, using the algorithm below. This identifies the fixed worktree code; the reviewed commit and original inventory below identify the pre-fix baseline.
+- Rules and workflow/user documentation were updated. Existing pinned workers and saved checkpoints were not migrated or resumed; new runs receive the fixes.
+
+This is a maintenance-contract review covering all twelve rule groups, with focused execution-safety guidance from the security-audit skill. It is not a full six-phase vulnerability audit or external certification. Priorities below are maintenance priorities, not vulnerability severity ratings.
+
+### Reviewed source and evidence
+
+- Reviewed commit: `7bc61e184c2df20a54cbd06f775208330b0ee480`; worktree clean at the start.
+- Code inventory: 33 files — `src/` 12, `helpers/` 4, `worker/` 1, `scripts/` 2, `test/` 14 — plus runtime/package configuration, ignore policy, dummy host settings and documentation contracts.
+- Inventory SHA-256: `a8c64c1dacc64c9c2f53fd64f17b901f33e099e8d50d73c8c3905aae7b49d94a`. Algorithm: sorted relative `.js`, `.py`, `.swift` code paths in those directories; hash path, NUL, bytes, NUL for each. Excludes caches and temporary probes.
+- During the initial review, production code was unchanged and temporary observation fixtures were removed. The subsequent authorized remediation changes worker code, permanent regressions and documentation as described above.
+- Private credentials, real host configuration and retained audit results were not copied into the test sandbox or treated as application source. No model calls, account changes, runtime upgrades or user-run resumptions were performed.
+
+### C-04 — P2: cancellation can be overwritten by final completion
+
+Rules: groups 8–10 require serialized lifecycle transitions, explicit cancellation, and retention of cancelled working files.
+
+Source: [final completion](worker/audit_worker.py#L1505), [cancellation handling](worker/audit_worker.py#L1724), [successful cleanup](worker/audit_worker.py#L1111).
+
+The worker checks cancellation after the coordinator returns but does not recheck it atomically when publishing final completion. A cancellation request recorded while report validation runs can therefore be overwritten by the unconditional completion update. The update takes the lock but does not validate the state it replaces.
+
+**Observed fixture:** the final validator recorded `status=cancelling` and `cancel_requested=true`, then returned a valid result. The worker finished with `status=completed` while the cancellation flag remained true. Applying the stopped-run cleanup path removed the source directory. This deterministically demonstrates the state-transition gap and its cleanup consequence; it is not a timed reproduction against a live user service.
+
+**Required fix:** under the run lock, recheck cancellation and the expected attempt/lifecycle state before publishing completion. Accepted cancellation must win over completion and preserve working files. Add a controlled final-validation/cancellation interleaving regression and a stopped-service retention assertion.
+
+Status: **fixed and regression-tested**, including real VM post-stop retention.
+
+### C-05 — P2: reply-validation failures still discard delegate diagnostics
+
+Rules: groups 5 and 11 require retained failed-delegate output and actionable failure diagnostics.
+
+Source: [invalid reply](worker/audit_worker.py#L666) and [invalid verification](worker/audit_worker.py#L673).
+
+The recent logging correction records a tail only for process/transport failures. A zero-exit session whose reply cannot be read/parsed, or whose verifier output fails receipt/hash validation, returns through other failure branches without retaining its process output. The assignment is failed, but the diagnostic tail disappears.
+
+**Observed fixture:** a fixed verifier exited zero with a diagnostic in process output and an invalid JSON reply. Its assignment became `invalid_agent_reply`; `events.jsonl` was not created. The analogous invalid-verification branch has the same omission by source inspection.
+
+**Required fix:** centralize failed-session recording so process, transport, reply and verifier-validation failures all preserve the already-bounded tail with agent identity. Exercise both reply-validation branches and verify exported events. Keep quoted source distinct from trusted startup diagnostics.
+
+Status: **fixed and regression-tested**, including downloadable event diagnostics for all reply-validation branches.
+
+### C-06 — P2: one authentication failure can hide a recorded policy block on resume
+
+Rules: groups 5 and 10 require explicit resolved-access acknowledgement before resuming any recorded provider policy block.
+
+Source: [first-match failure selection](worker/audit_worker.py#L523) and [resume acknowledgement gate](worker/audit_worker.py#L1615).
+
+The delegated-failure lookup returns the first current-attempt hardware-authentication or policy error. If it returns an authentication error, a later policy-blocked assignment is not considered. When the job's top-level reason is also authentication, resume does not require the policy acknowledgement despite that recorded policy block.
+
+**Observed fixture:** two previously published agents were seeded with hardware-authentication and policy-block failures. With deterministic enumeration placing authentication first, a sealed checkpoint resumed to attempt 1 without `policy_access_resolved=true`. This represents concurrent failures with both assignments already present; no provider request was sent.
+
+**Required fix:** scan all current-attempt assignments for policy blocks independently of which failure is displayed. Require acknowledgement if any such block exists. Test both enumeration orders, authentication-only failures and acknowledged recovery. This defect concerns auditctl's acknowledgement contract; it does not itself grant provider access or bypass provider enforcement.
+
+Status: **fixed and regression-tested**, including both concurrent-failure enumeration orders and explicit acknowledged recovery.
+
+### Initial rule-group coverage before remediation
+
+| Group | Current result and qualification |
+| --- | --- |
+| 1. Ownership | Source reviewed; CLI, transport, snapshot and worker responsibilities remain separated. |
+| 2. Repository/configuration | Checks passed: ES modules, no added dependencies, host defaults/overrides, credential-field rejection and planned-only private runtime. |
+| 3. Credentials/connections | Source/fixture checks passed: protected SSH/sudo transport and bounded authentication probe. Hardware-key eligibility and native Keychain error paths remain externally dependent. |
+| 4. Selection/upload | Checks passed: ignore semantics, recursive basename exclusions, tracked files, excluded submodules, no-follow reads, immutable bytes and upload digests/bounds. |
+| 5. Model/skill/tools | Tool restrictions and startup gate checked; C-05/C-06 open. A fixed probe is not proof of later Daybreak authorization. |
+| 6. Coordination/evidence | Existing fixtures passed: slots, minute conversion, per-agent deadlines, verified candidate reconciliation, character-range/check progress and actual authentication-result waiting. |
+| 7. Sandbox/resources | VM fixtures passed: read-only mounts, no target network/credentials, scratch bounds, namespace process limits and aggregate cgroups. Removed caps remain removed by policy. |
+| 8. Lifecycle/concurrency | Startup rollback, normal cancellation and stale recovery fixtures passed; C-04 exposes an untested finalization interleaving. |
+| 9. Reports/completion | Schemas, receipts, hashes, candidate semantics and large report fixtures passed; C-04 permits completion after an accepted cancellation. |
+| 10. Checkpoint/cleanup | Integrity, archives, explicit resume and normal retention fixtures passed; C-04/C-06 open. |
+| 11. Runtime/testing | Installed readiness and existing suites passed; additional observations demonstrate missing race/failure coverage rather than a clean compliance result. |
+| 12. Documentation | Local links, fences, command-free flow document and current minute/exclusion/authentication contracts checked. Model availability guidance was not re-certified through live provider requests. |
+
+### Executed checks and limits
+
+- Baseline isolated suite: **38 Node test groups passed**, including Python discovery, zero failures.
+- Additional observations: all three temporary cases passed after correcting the concurrent-failure fixture setup. They assert the observed defects, not the desired fixed behavior; an initial fixture-setup error was not a production regression failure.
+- Real VM integration passed: fixed authentication-gate responses and three-pass continuation; four overlapping agents; default 4 GiB and custom 2 GiB memory; zero swap, 256 tasks and one-CPU quota; namespace process control under controller load; cancellation, failed-service recovery, incomplete fetch, retention, checkpoint resume and normal cleanup. No live model request was made.
+- Offline VM readiness passed sandbox/runtime/native-tool/MCP checks. Login status is not proof of hardware-key session eligibility or later provider acceptance.
+- Python parsing, documentation links/fences, absence of CLI examples in the flow document, code inventory and tracked-sensitive-path checks passed. Large-data and removed-cap regressions remain in the passing suite.
+- Privileged provisioning was not executed, real token values were not inspected, and the cause of the earlier four-delegate startup failure remains unknown because that older worker discarded its diagnostics. These new findings do not establish that the authentication probe caused that failure.
+
+The verified remediation above closes C-04/C-05/C-06; earlier observations and rule-group rows describe the pre-fix baseline. Reassess after relevant future changes. All sections below describe earlier revisions and corrections.
+
+---
+
 ## Follow-up: verified finding-bearing ledger units
 
 The saved run `run-f72dd412bef04ef89fbfe1ef6b196b77` exposed another contract defect missed by the earlier scan: the pinned skill requires finding-bearing units to remain `candidate`, while auditctl treated every candidate as unfinished. The coordinator reported this conflict and removed finding links while relabeling units blocked. Final validation only displayed the incomplete metadata marker, hiding the resulting consistency errors.

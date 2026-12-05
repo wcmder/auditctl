@@ -32,6 +32,13 @@ test('run validation rejects invalid profiles, budgets and empty explicit model 
   assert.equal(runOptions({ timeout: '120' }).timeout_seconds, 7200);
   assert.equal(runOptions().agent_timeout_seconds, 1200);
   assert.equal(runOptions({ agentTimeout: '30' }).agent_timeout_seconds, 1800);
+  assert.equal(runOptions().sandbox_cpu_seconds, 120);
+  assert.equal(runOptions().sandbox_wall_seconds, 180);
+  assert.equal(runOptions({ sandboxCpuSeconds: '240', sandboxWallSeconds: '300' }).sandbox_wall_seconds, 300);
+  for (const value of ['0', '3601', '1.5', 'bad']) {
+    assert.throws(() => runOptions({ sandboxCpuSeconds: value }), /sandbox-cpu-seconds/);
+    assert.throws(() => runOptions({ sandboxWallSeconds: value }), /sandbox-wall-seconds/);
+  }
   assert.equal(timeoutSeconds('1'), 60);
   assert.equal(timeoutSeconds('240'), 14400);
   for (const value of ['0', '241', '7200', '1.5', 'bad']) {
@@ -42,10 +49,11 @@ test('run validation rejects invalid profiles, budgets and empty explicit model 
 });
 
 test('run resources default to 4 GiB and four agents with validated overrides', () => {
-  assert.deepEqual(resourceOptions(), { memory_mib: 4096, max_concurrent_agents: 4 });
-  assert.deepEqual(resourceOptions({ memoryMib: '2048', maxConcurrentAgents: '2' }), { memory_mib: 2048, max_concurrent_agents: 2 });
+  assert.deepEqual(resourceOptions(), { memory_mib: 4096, max_concurrent_agents: 4, cpu_percent: 100 });
+  assert.deepEqual(resourceOptions({ memoryMib: '2048', maxConcurrentAgents: '2', cpuPercent: '400' }), { memory_mib: 2048, max_concurrent_agents: 2, cpu_percent: 400 });
   for (const value of ['0', '-1', '3.5', 'x', '65537']) assert.throws(() => resourceOptions({ memoryMib: value }));
   for (const value of ['0', '9', '1.5', 'x']) assert.throws(() => resourceOptions({ maxConcurrentAgents: value }));
+  for (const value of ['0', '-1', '6401', '1.5', 'x']) assert.throws(() => resourceOptions({ cpuPercent: value }), /cpu-percent/);
 });
 
 test('progress shows measured activity without implying completion', () => {

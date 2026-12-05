@@ -13,9 +13,11 @@ export const validRunId = id => /^run-[0-9a-f]{32}$/.test(id);
 export function resourceOptions(options = {}) {
   const memoryMib = Number(options.memoryMib ?? 4096);
   const maxConcurrentAgents = Number(options.maxConcurrentAgents ?? 4);
+  const cpuPercent = Number(options.cpuPercent ?? 100);
   if (!Number.isInteger(memoryMib) || memoryMib < 512 || memoryMib > 65536) throw new Error('--memory-mib must be an integer between 512 and 65536');
   if (!Number.isInteger(maxConcurrentAgents) || maxConcurrentAgents < 1 || maxConcurrentAgents > 8) throw new Error('--max-concurrent-agents must be an integer between 1 and 8');
-  return { memory_mib: memoryMib, max_concurrent_agents: maxConcurrentAgents };
+  if (!Number.isInteger(cpuPercent) || cpuPercent < 1 || cpuPercent > 6400) throw new Error('--cpu-percent must be an integer between 1 and 6400');
+  return { memory_mib: memoryMib, max_concurrent_agents: maxConcurrentAgents, cpu_percent: cpuPercent };
 }
 export function timeoutSeconds(minutes, flag = '--timeout') {
   const value = Number(minutes);
@@ -29,9 +31,15 @@ export function runOptions(options = {}) {
   if (!['quick', 'standard', 'deep'].includes(profile)) throw new Error('Profile must be quick, standard or deep');
   const timeout = timeoutSeconds(options.timeout ?? 30);
   const agentTimeout = timeoutSeconds(options.agentTimeout ?? 20, '--agent-timeout');
+  const sandboxCpu = Number(options.sandboxCpuSeconds ?? 120);
+  const sandboxWall = Number(options.sandboxWallSeconds ?? 180);
+  for (const [flag, value] of [['--sandbox-cpu-seconds', sandboxCpu], ['--sandbox-wall-seconds', sandboxWall]]) {
+    if (!Number.isInteger(value) || value < 1 || value > 3600) throw new Error(`${flag} must be an integer between 1 and 3600 seconds`);
+  }
   const model = options.model;
   if (model !== undefined && (typeof model !== 'string' || !model || model.length > 200 || /\s|[\x00-\x1f\x7f]/u.test(model))) throw new Error('--model must be a nonempty model ID without whitespace');
-  return { ...resources, profile, timeout_seconds: timeout, agent_timeout_seconds: agentTimeout, ...(model !== undefined ? { model } : {}) };
+  return { ...resources, profile, timeout_seconds: timeout, agent_timeout_seconds: agentTimeout,
+    sandbox_cpu_seconds: sandboxCpu, sandbox_wall_seconds: sandboxWall, ...(model !== undefined ? { model } : {}) };
 }
 const DOWNLOAD_NAMES = new Set(['run-metadata.json', 'architecture.md', 'coverage-ledger.json', 'findings.json', 'REPORT.md', 'FINDINGS-DETAIL.md', 'NEEDS-VALIDATION.md', 'job.json', 'manifest.json', 'runtime-lock.json', 'audit-evidence.json', 'validation.json', 'events.jsonl', 'checks.jsonl', 'checkpoint.json']);
 
@@ -165,7 +173,7 @@ export async function runAudit(host, workspace, options = {}) {
     return waitForRun(host, runId, timeout, options);
   }
   console.log(`Authentication check passed: Codex login and model request succeeded (${resources.model ?? 'Codex default model'}; Daybreak enabled).`);
-  console.log(`Run ${runId}: ${snapshot.manifest.files.length} files, ${snapshot.manifest.total_bytes} bytes; profile ${profile}; memory ${resources.memory_mib} MiB; up to ${resources.max_concurrent_agents} concurrent agents; timeout ${timeout / 60} min; agent timeout ${resources.agent_timeout_seconds / 60} min`);
+  console.log(`Run ${runId}: ${snapshot.manifest.files.length} files, ${snapshot.manifest.total_bytes} bytes; profile ${profile}; memory ${resources.memory_mib} MiB; CPU ${resources.cpu_percent}%; up to ${resources.max_concurrent_agents} concurrent agents; timeout ${timeout / 60} min; agent timeout ${resources.agent_timeout_seconds / 60} min`);
   console.log(`Started on VM. Reconnect with: auditctl status ${runId} --host ${options.hostAlias}`);
   if (options.detach) return checked;
   return waitForRun(host, runId, timeout, options);

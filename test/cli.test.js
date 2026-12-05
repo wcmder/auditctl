@@ -39,13 +39,16 @@ test('linked command works and run dry-run needs neither host nor credentials', 
     }
     await assert.rejects(run(process.execPath, [entry, 'preview', source, '--exclude-dir', '../cache']), /directory name/);
     await assert.rejects(run(process.execPath, [entry, 'status', 'run-' + '1'.repeat(32), '--exclude-dir', 'cache']), /only for preview and run/);
-    for (const args of [['--profile', 'invalid'], ['--timeout', '0'], ['--agent-timeout', '0'], ['--model', '']]) {
+    for (const args of [['--profile', 'invalid'], ['--timeout', '0'], ['--agent-timeout', '0'], ['--cpu-percent', '0'], ['--model', '']]) {
       await assert.rejects(run(process.execPath, [entry, 'run', source, '--dry-run', ...args]));
     }
     assert.match(await run(process.execPath, [entry, 'run', source, '--dry-run']), /no VM connection or model request/);
-    const converted = await run(process.execPath, [entry, 'run', source, '--dry-run', '--timeout', '120', '--agent-timeout', '30']);
+    const converted = await run(process.execPath, [entry, 'run', source, '--dry-run', '--timeout', '120', '--agent-timeout', '30', '--cpu-percent', '400', '--sandbox-cpu-seconds', '240', '--sandbox-wall-seconds', '300']);
     assert.match(converted, /"agent_timeout_seconds":1800/);
     assert.match(converted, /"timeout_seconds":7200/);
+    assert.match(converted, /"cpu_percent":400/);
+    assert.match(converted, /"sandbox_cpu_seconds":240/);
+    assert.match(converted, /"sandbox_wall_seconds":300/);
     await assert.rejects(run(process.execPath, [entry, 'cancel', 'run-' + '1'.repeat(32), '--dry-run']), /not cancel/);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

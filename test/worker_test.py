@@ -16,6 +16,126 @@ spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
+    def test_sandbox_time_limits_configure_command_watchdog_and_checkpoint(self):
+        path, request = self.upload()
+        self.assertEqual(worker.sandbox_settings(worker.state(path)), {'sandbox_cpu_seconds': 120, 'sandbox_wall_seconds': 180})
+        worker.update(path, sandbox_cpu_seconds=240, sandbox_wall_seconds=300, timeout_seconds=7200, started_at=1000)
+        with patch.object(worker, 'ensure_job_limits'), patch.object(worker.time, 'time', return_value=1000), patch.object(worker, 'bounded_process', return_value={'exit_code': 0}) as process:
+            result = worker.sandbox_check(path, 'true')
+        self.assertIn('--cpu=240', process.call_args.args[0])
+        self.assertIn('300', process.call_args.args[0])
+        self.assertEqual(process.call_args.kwargs['seconds'], 305)
+        self.assertEqual(result['limits']['effective_wall_seconds'], 300)
+        with patch.object(worker, 'ensure_job_limits'), patch.object(worker.time, 'time', return_value=8180), patch.object(worker, 'bounded_process', return_value={'exit_code': 0}) as process:
+            result = worker.sandbox_check(path, 'true')
+        self.assertEqual(result['limits']['effective_wall_seconds'], 20)
+        self.assertEqual(process.call_args.kwargs['seconds'], 20)
+        for field in ('sandbox_cpu_seconds', 'sandbox_wall_seconds'):
+            for value in (0, True, 3601, 1.5, '120'):
+                with self.assertRaises(ValueError): worker.sandbox_settings({field: value})
+        worker.incomplete(path, 'fixed interruption'); worker.finalize_stopped_run(path)
+        for field, value in (('sandbox_cpu_seconds', 241), ('sandbox_wall_seconds', 301)):
+            original = worker.state(path)[field]; worker.update(path, **{field: value})
+            with self.assertRaisesRegex(ValueError, 'compatible final checkpoint'):
+                worker.prepare_resume(path, {'runtime_lock': request['runtime_lock']})
+            worker.update(path, **{field: original})
+        resumed = worker.prepare_resume(path, {'runtime_lock': request['runtime_lock']})
+        self.assertEqual(worker.sandbox_settings(resumed), {'sandbox_cpu_seconds': 240, 'sandbox_wall_seconds': 300})
+
+    def test_cpu_configuration_enforcement_and_checkpoint_binding(self):
+        path, request = self.upload()
+        self.assertEqual(worker.job_cpu(path), 100)
+        worker.update(path, cpu_percent=400)
+        self.assertIn('--property=CPUQuota=400%', worker.service_command(worker.unit_name(path), ['true'], seconds=60, cpu_percent=worker.job_cpu(path)))
+        values = {'memory.max': str(worker.JOB_MEMORY), 'memory.swap.max': '0', 'pids.max': str(worker.JOB_TASKS), 'cpu.max': '400000 100000'}
+        worker.check_cgroup_values(values, cpu_percent=400)
+        with self.assertRaises(RuntimeError): worker.check_cgroup_values(values)
+        for quota in ('max 100000', '401000 100000', '0 100000'):
+            with self.assertRaises(RuntimeError): worker.check_cgroup_values({**values, 'cpu.max': quota}, cpu_percent=400)
+        for cpu in (0, True, 6401, 1.5, '400'):
+            with self.assertRaises(ValueError): worker.resource_settings({'cpu_percent': cpu})
+        worker.incomplete(path, 'fixed interruption'); worker.finalize_stopped_run(path)
+        worker.update(path, cpu_percent=200)
+        with self.assertRaisesRegex(ValueError, 'compatible final checkpoint'):
+            worker.prepare_resume(path, {'runtime_lock': request['runtime_lock']})
+        worker.update(path, cpu_percent=400)
+        resumed = worker.prepare_resume(path, {'runtime_lock': request['runtime_lock']})
+        self.assertEqual(resumed['cpu_percent'], 400)
+
+    def test_cancellation_during_final_validation_wins_and_retains_checkpoint(self):
+        path, _ = self.upload(); self.fixture_reports(path)
+        def validate(_path):
+            worker.update(path, status='cancelling', cancel_requested=True)
+            return {'valid': True, 'errors': []}
+        with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'), patch.object(worker.signal, 'signal'), patch.object(worker, 'validate_reports', side_effect=validate), patch.object(worker, 'bounded_process', return_value={'exit_code': 0, 'output': '', 'blocker': None}):
+            worker.audit_job(path)
+        self.assertEqual(worker.state(path)['status'], 'cancelled')
+        worker.finalize_stopped_run(path)
+        self.assertTrue((path / 'source').is_dir())
+        self.assertTrue((path / 'control').is_dir())
+        self.assertTrue(json.loads(worker.read_regular(path, 'checkpoint.json'))['sealed'])
+        self.assertNotIn('cleanup', worker.state(path))
+
+    def test_stale_controller_cannot_complete_a_new_attempt(self):
+        path, _ = self.upload(); self.fixture_reports(path)
+        def validate(_path):
+            worker.update(path, status='uploaded', attempt=1, pid=os.getpid() + 1)
+            return {'valid': True, 'errors': []}
+        with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'), patch.object(worker, 'validate_reports', side_effect=validate), patch.object(worker, 'bounded_process', return_value={'exit_code': 0, 'output': '', 'blocker': None}):
+            worker.audit_job(path)
+        self.assertEqual(worker.state(path)['status'], 'uploaded')
+        self.assertEqual(worker.state(path)['attempt'], 1)
+        self.assertTrue((path / 'source').is_dir())
+
+    def test_reply_and_verification_failures_retain_downloadable_session_diagnostics(self):
+        path, _ = self.upload()
+        record = {'fingerprint': 'fixed-record', 'verdict': 'needs_validation'}
+        cases = [(None, 'invalid_agent_reply'), ('not JSON', 'invalid_agent_reply'),
+                 (json.dumps({'decision': 'verified', 'fingerprint': 'wrong', 'record_sha256': 'wrong',
+                              'reviewed_paths': ['src/example.txt'], 'reason': 'fixed'}), 'invalid_verification')]
+        for index, (reply, code) in enumerate(cases):
+            diagnostic = 'fixed session diagnostic ' + str(index)
+            def process(command, **kwargs):
+                if reply is not None: Path(command[command.index('--output-last-message') + 1]).write_text(reply)
+                return {'exit_code': 0, 'output': diagnostic, 'blocker': None, 'output_truncated': True}
+            with patch.object(worker, 'bounded_process', side_effect=process):
+                result = worker.run_delegate(path, {'purpose': 'candidate_verifier', 'task': 'fixed fixture', 'fingerprints': ['fixed-record'], 'record': record})
+            self.assertEqual(result['reason_code'], code)
+            assignment = worker.assignments(path)[result['agent_id']]
+            self.assertEqual(assignment['status'], 'failed')
+            self.assertIsNotNone(assignment['finished_at'])
+            self.assertTrue(assignment['events_truncated'])
+            events = worker.read_regular(path, 'events.jsonl').decode()
+            self.assertIn(diagnostic, events)
+            self.assertIn(result['agent_id'], events)
+        worker.incomplete(path, 'fixed failed sessions'); worker.finalize_stopped_run(path)
+        bundle = worker.rpc({'action': 'fetch', 'run_id': path.name})
+        events = base64.b64decode(next(f['data'] for f in bundle['files'] if f['name'] == 'events.jsonl')).decode()
+        self.assertEqual(events.count('auditctl.agent_failure'), 3)
+        for index in range(3): self.assertIn('fixed session diagnostic ' + str(index), events)
+
+    def test_resume_requires_policy_ack_for_every_failure_enumeration_order(self):
+        path, request = self.upload()
+        agents = [self.add_agent(path, 'hunter', number) for number in (1, 2)]
+        ordered = {}
+        for agent, code in zip(agents, ('daybreak_auth_required', 'model_policy_block')):
+            assignment = worker.assignments(path)[agent]
+            assignment.update(status='failed', reason=code, reason_code=code, attempt=0)
+            worker.atomic_json(path / 'control' / 'agents' / agent / 'assignment.json', assignment)
+            ordered[agent] = assignment
+        worker.incomplete(path, 'daybreak_auth_required'); worker.update(path, reason_code='daybreak_auth_required')
+        worker.finalize_stopped_run(path)
+        for values in (ordered, dict(reversed(list(ordered.items())))):
+            with patch.object(worker, 'assignments', return_value=values):
+                self.assertEqual(worker.delegated_policy_failure(path).code, 'model_policy_block')
+                with self.assertRaisesRegex(ValueError, 'policy access'):
+                    worker.prepare_resume(path, {'runtime_lock': request['runtime_lock']})
+            self.assertEqual(worker.state(path)['attempt'], 0)
+        resumed = worker.prepare_resume(path, {'runtime_lock': request['runtime_lock'], 'policy_access_resolved': True})
+        self.assertEqual(resumed['attempt'], 1)
+        self.assertTrue(resumed['policy_access_resolved'])
+        self.assertIsNone(worker.delegated_policy_failure(path))
+
     def test_delegated_startup_error_is_retained_in_downloaded_events(self):
         path, _ = self.upload()
         result = {'exit_code': 1, 'output': 'warning\nError: fixed startup failure\n', 'blocker': None}
@@ -586,7 +706,7 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue((path / 'attempts' / 'attempt-0' / 'reports' / 'REPORT.md').exists())
 
     def test_resource_settings_and_legacy_memory(self):
-        self.assertEqual(worker.resource_settings({}), {'memory_mib': 4096, 'max_concurrent_agents': 4})
+        self.assertEqual(worker.resource_settings({}), {'memory_mib': 4096, 'max_concurrent_agents': 4, 'cpu_percent': 100})
         for args in ({'memory_mib': 0}, {'memory_mib': True}, {'memory_mib': 65537}, {'max_concurrent_agents': 0}, {'max_concurrent_agents': 9}):
             with self.assertRaises(ValueError):
                 worker.resource_settings(args)

@@ -175,7 +175,7 @@ The service contains the coordinator, delegated agents, MCP processes, and targe
 | Memory | 4 GiB for the entire job by default; configurable per run |
 | Swap | Zero |
 | Tasks | 256 for the entire job |
-| CPU | 100% quota, equivalent to one CPU |
+| CPU | 100% quota by default (one CPU); configurable from 1% to 6400%; shared by the whole job |
 | Service lifetime | Requested coordinator timeout plus 120 seconds for overhead |
 | Stop behavior | Kill the service control group, with a bounded stop timeout |
 
@@ -248,7 +248,7 @@ Delegated agents receive their focused task and the restricted worker tools. The
 
 Each delegated session defaults to a 20-minute limit, configurable from 1 to 240 minutes when creating a run. Its actual budget is the smaller of that setting and the overall attempt time remaining. Batch waits and the MCP request timeout accommodate the overall remaining budget rather than imposing the old ten-minute ceiling. An agent timeout is an explicit failure and stops the audit incomplete. The worker permits up to 64 delegated assignments in total. `delegate_batch` runs up to four independent agents concurrently by default and returns their results together in input order. Process-held file locks enforce the shared slot limit across delegated processes. The MCP call waits for the batch, while each agent has its own MCP bridge for source reads and checks. The coordinator remains separate from these delegated slots.
 
-Each run records its configured concurrency limit (1–8 delegated agents, default 4) and whole-job memory limit (512–65536 MiB, default 4096). Setting concurrency to 1 makes delegation sequential. Independent recon, hunting, or review tasks can share a batch; verification stages that depend on earlier records remain ordered. All concurrent work shares the job's memory, CPU, and task limits; concurrency does not increase those limits. Settings are stored with the run and do not alter already-running jobs.
+Each run records its configured concurrency limit (1–8 delegated agents, default 4) and whole-job memory limit (512–65536 MiB, default 4096). Setting concurrency to 1 makes delegation sequential. Independent recon, hunting, or review tasks can share a batch; verification stages that depend on earlier records remain ordered. The configured CPU percentage applies to the whole service and all descendants; 400% allows up to four cores in total. Kernel preflight and execution checks verify the configured cap, and checkpoint configuration preserves it. Sandbox CPU-time and wall-time bounds remain independent. All concurrent work shares the job's memory, CPU, and task limits; concurrency does not increase those limits. Settings are stored with the run and do not alter already-running jobs.
 
 For verifier assignments, the coordinator supplies one fingerprint and the proposed finding JSON. The worker computes its hash and requires a structured reply tied to that hash and fingerprint. It records the verifier's actual source reads. Changing a final record requires approval of the changed hash; a prior approval does not silently cover edited claims.
 
@@ -280,7 +280,7 @@ Worker returns bounded stdout and exit/blocker information
 Scratch disappears; minimal check evidence is logged
 ```
 
-Each check has external networking disabled, an allowlisted environment, no mounted host home or credentials, 64 MiB scratch space, a 30-second wall limit, 20 CPU seconds, 768 MiB virtual address space per process, a 64-process limit for the sandbox user namespace. auditctl does not set a descriptor or individual-file size cap; inherited OS limits and scratch capacity still apply. The process limit is applied after entering the sandbox user namespace, so host-side controller threads do not consume that namespace's allowance or block its creation. Aggregate job cgroups apply as well.
+Each check has external networking disabled, an allowlisted environment, no mounted host home or credentials, 64 MiB scratch space, a 180-second wall limit per call and 120 CPU seconds per process by default, 768 MiB virtual address space per process, a 64-process limit for the sandbox user namespace. auditctl does not set a descriptor or individual-file size cap; inherited OS limits and scratch capacity still apply. The process limit is applied after entering the sandbox user namespace, so host-side controller threads do not consume that namespace's allowance or block its creation. CPU and wall limits are independently configurable from 1 to 3600 seconds and are stored in immutable checkpoint configuration. Effective check limits are returned with the result. The watchdog follows the configured wall limit; the remaining overall attempt time and agent deadline can shorten execution. The fixed readiness probe retains its separate short time bounds. Aggregate job cgroups apply as well.
 
 The agent can create a disposable copy under `/scratch` when a build must write beside source. It cannot download dependencies. Source files, retained reports, other agents' controller directories, and credentials are not writable or exposed as writable mounts to target code.
 
@@ -351,17 +351,21 @@ Event logs are normally saved after the coordinator session ends; early cancella
 
 ### Resume from a checkpoint
 
-An explicit resume request continues a retained incomplete or cancelled run. The worker requires the old service to have stopped and verifies the sealed checkpoint's source, report and assignment file hashes, original worker, runtime pins, and immutable configuration. The timeout can change and starts a fresh budget for the new attempt; model, profile, memory, concurrency, and the per-agent timeout stay fixed.
+An explicit resume request continues a retained incomplete or cancelled run. The worker requires the old service to have stopped and verifies the sealed checkpoint's source, report and assignment file hashes, original worker, runtime pins, and immutable configuration. The timeout can change and starts a fresh budget for the new attempt; model, profile, memory, CPU quota, concurrency, sandbox limits, and the per-agent timeout stay fixed.
 
 The worker archives the previous attempt under `attempts/attempt-N/` before preparing a new attempt under the same run ID. A fresh coordinator uses `read_checkpoint` to discover completed assignments, read their paged replies, and reuse valid evidence while finishing the remaining work. Existing reports are drafts until final validation passes again. This restores durable files and receipts, not an interrupted model conversation. Resumed downloads use `audit-results/<project-name>-<run-id>-attempt-N/`.
 
 Provider policy blocks require access to be resolved and an explicit acknowledgement before a resume request is accepted. That acknowledgement records the user's confirmation; it grants no provider access. Old runs without checkpoints or with cleaned working files cannot resume. An already-running older worker retains its previous cleanup policy. See [README.md](README.md#resume-an-incomplete-audit) for commands and limits.
+
+The acknowledgement decision considers all current-attempt assignments. A concurrent hardware-authentication error cannot hide another assignment's policy block, regardless of which error was displayed first or the order in which assignments are enumerated.
 
 ## 14. Failures and cancellation
 
 When the coordinator explicitly leaves coverage or evidence unfinished, the worker preserves its incomplete reason and keeps the run incomplete. A metadata completion check does not replace that explanation. Model errors preserve the provider message. If a delegated request is blocked by cybersecurity policy, the worker records the block, prevents further delegated/source-check work, and finishes incomplete. It does not automatically change prompts or retry to bypass the policy. Provider access must be resolved separately.
 
 Cancellation marks the job for cancellation, stops its systemd control group, and finalizes an incomplete report with terminal status `cancelled`. Uploaded jobs can be cancelled before execution; queued jobs can be stopped before their worker begins. Status checks detect missing or failed services and recover orphaned runs to explicit incomplete results.
+
+Final completion checks cancellation, attempt identity, controller PID and lifecycle state under the same run lock used to publish the completed state. If cancellation was accepted during report validation, the run finishes cancelled and retains source and controller files for checkpoint recovery. Failed delegate sessions use one recorder for process errors, transport errors, malformed/missing replies and invalid verification, preserving their bounded diagnostic tails in the shared event log.
 
 ```mermaid
 stateDiagram-v2

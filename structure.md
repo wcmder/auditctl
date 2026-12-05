@@ -75,7 +75,9 @@ Keep gateway, authentication, filesystem, and lifecycle decisions in their ownin
 - Follow source and skill pagination through completion, including long single-line files. Do not silently shorten source text and present it as a complete read.
 - Preserve actual provider and startup failure messages where safe. Do not classify quoted source or ordinary tool results as authentication or provider-policy errors.
 - Retain failed delegated-session output tails in the shared event log with trusted agent ID, purpose and exit-code markers. A diagnostic pointing to `events.jsonl` must include the relevant delegate's output there; an empty last-message file must not erase the startup cause.
+- Use the same failure recorder for process, transport, unreadable/malformed reply and invalid-verification failures. Preserve the bounded output tail and final assignment timing for every branch.
 - Record provider policy blocks and stop incomplete. Do not retry modified prompts to evade a block. Resuming a recorded policy block requires resolved access and an explicit user acknowledgement.
+- Determine resume acknowledgement from all current-attempt agent failures, independent of enumeration order or the top-level displayed error. A simultaneous hardware-authentication error must not hide another agent's recorded policy block.
 
 ## 6. Agent coordination and evidence rules
 
@@ -102,10 +104,12 @@ Keep gateway, authentication, filesystem, and lifecycle decisions in their ownin
 
 ## 7. Sandbox and resource rules
 
+- Validate sandbox CPU/wall flags in seconds locally and on upload, persist them in job/checkpoint configuration, report effective limits, and describe them accurately to every agent. Watchdogs must follow the configured wall limit and remain bounded by the overall attempt deadline. Keep the trusted readiness probe separately bounded.
 - Run target-controlled code only in the OS-enforced sandbox, never through the coordinator's native tools or trusted worker interpreter.
 - Disable external networking. Start with an empty environment populated from an explicit allowlist; use scratch-local home, temporary directories, and caches.
 - Mount source and toolchains read-only. Do not expose host home directories, credentials, service sockets, other agents' control directories, or retained report directories to target code.
 - Allow writes only within the assigned disposable scratch filesystem. A build that needs adjacent writes may use a disposable source copy there.
+- Validate CPU percentages locally and on upload, enforce the configured whole-job percentage in the systemd unit and cgroup probes, and preserve it in immutable checkpoint configuration. A higher job quota must not relax per-check CPU-time, wall-time, address-space, process or scratch limits.
 - Apply explicit CPU, memory, process, scratch-storage, and wall-clock bounds. Preserve whole-job cgroup limits across the coordinator, delegates, MCP processes, and sandbox checks.
 - Apply the per-check process limit after entering the sandbox user namespace. Host controller threads must not prevent namespace creation or consume the sandbox's process allowance.
 - Verify kernel controls before target execution. Missing isolation or resource controls must block execution and remain visible as validation gaps.
@@ -122,11 +126,11 @@ Keep gateway, authentication, filesystem, and lifecycle decisions in their ownin
 | Source file / file count | No independent file-size cap; files must fit within the total workspace budget; at most 10,000 files |
 | Whole-job memory | 4096 MiB default; configurable from 512 to 65536 MiB |
 | Concurrent delegated agents | 4 default; configurable from 1 to 8, excluding the coordinator |
-| Whole-job CPU / swap / tasks | One CPU quota; zero swap; 256 tasks |
+| Whole-job CPU / swap / tasks | 100% CPU default (one core); configurable from 1% to 6400% with `--cpu-percent`; zero swap; 256 tasks |
 | Coordinator execution budget | 30 minutes default; configurable from 1 to 240 minutes per attempt |
 | Delegated session | 20 minutes default; configurable from 1 to 240 minutes with `--agent-timeout`; bounded by the remaining attempt budget |
 | Delegated assignments / resumptions | 64 assignments across the run; at most 32 resumptions |
-| Sandbox scratch / wall time / CPU | 64 MiB; 30 seconds; 20 CPU seconds |
+| Sandbox scratch / wall time / CPU | 64 MiB; 180 wall seconds per check and 120 CPU seconds per process by default; each time limit configurable from 1 to 3600 seconds |
 | Sandbox address space / processes | 768 MiB per process; 64 processes in its user namespace |
 
 Descriptor counts, individual sandbox file sizes, shared report sizes, and result-download file/bundle sizes have no auditctl-imposed caps. Preserve inherited OS limits, scratch capacity, job resources, and upstream validator constraints. The pinned structured-report validators have their own 5 MiB JSON-input and schema/collection limits. Large reports must remain readable through pagination, checkpointable, archivable, and downloadable without a smaller internal artifact-read or SSH capture ceiling.
@@ -137,6 +141,7 @@ The code remains authoritative for enforcement. When a limit changes, update val
 
 - Preserve the lifecycle states `uploaded`, `queued`, `running`, `validating`, `completed`, `incomplete`, `cancelling`, and `cancelled`.
 - Keep job state worker-owned. Serialize lifecycle changes with the run lock and replace state files atomically.
+- Publish completion only after checking cancellation, expected attempt, controller PID and validating state under the same lock. A cancellation already accepted during validation must finish cancelled and retain working files; stale controllers must not finalize newer attempts.
 - A failed service start may return to `uploaded` only after confirming the attempted service stopped. An uncertain stop must not permit a duplicate worker.
 - Run the audit in a persistent user service so disconnecting SSH does not terminate it. Cancellation must stop its control group and descendants.
 - Recheck the observed attempt and lifecycle state under lock before recovering an apparently dead worker. A stale observation must not overwrite successful completion or a newer attempt.
@@ -177,7 +182,7 @@ Only the worker may mark the job completed after its independent final checks. A
 - Reuse completed work only where its evidence remains valid. Do not treat earlier verification as approval of changed records.
 - Default local result folders use the manifest project name before the run ID, with an attempt suffix on resumed downloads. Sanitize project labels to one bounded path component; preserve explicit output paths and never rename existing results automatically.
 - Archive the prior attempt before editing its state. Keep downloads from resumed attempts separate from previous local results and refuse overwrites.
-- A resumed attempt may receive a new timeout. Preserve its original model, profile, memory, concurrency, per-agent timeout, and worker; incompatible changes require a new run.
+- A resumed attempt may receive a new timeout. Preserve its original model, profile, memory, CPU quota, concurrency, sandbox limits, per-agent timeout, and worker; incompatible changes require a new run.
 - Retain source and controller files for incomplete, failed, and cancelled runs. They do not automatically expire.
 - Remove source and controller working directories only after successful completion and evidence preservation. Keep reports, manifests, checkpoints, logs, validation, and job history available.
 - Delete shared worker code only when no uncleaned run references it. Synchronize worker publication and pruning so pending or retained jobs cannot lose their worker.
