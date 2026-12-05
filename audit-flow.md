@@ -87,8 +87,8 @@ The CLI invokes the local snapshot helper, which:
 2. Uses Git to enumerate tracked and nonignored untracked files.
 3. Applies root and nested `.gitignore` rules with normal scope, precedence, and negations.
 4. Checks tracked candidates against ignore rules too, so tracked-but-now-ignored files are excluded.
-5. Applies additional exclusions for auditctl state, credential files, tool configuration, dependencies, and generated audit results.
-6. Rejects symlinks, hard links, special files, and submodules.
+5. Applies additional exclusions for auditctl state, credential files, tool configuration, dependencies, and generated audit results. User-supplied directory names exclude matching directory components at every depth, including tracked content, with literal case-sensitive matching. Same-named ordinary files remain eligible. Explicit exclusions override ignore negations; the manifest records the selected names.
+6. Rejects symlinks, hard links, special files, and submodules in the eligible source. Explicitly excluded submodule trees are omitted.
 7. Reads files safely, checks size limits, and computes their hashes.
 
 The default output is a file-count and size summary. Detailed output can include selected paths or the full manifest. Preview does not connect to the VM, upload files, or call a model.

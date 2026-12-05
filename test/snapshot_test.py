@@ -167,6 +167,9 @@ class SnapshotTests(unittest.TestCase):
         self.git('update-index', '--add', '--cacheinfo', '160000,' + '1' * 40 + ',module')
         with self.assertRaisesRegex(ValueError, 'Submodules'):
             self.paths()
+        (self.root / 'module').mkdir()
+        (self.root / 'module/file.txt').write_text('excluded submodule')
+        self.assertEqual(snapshot.snapshot(self.root, exclude_dirs=['module'])['manifest']['files'], [])
 
     def test_git_fsmonitor_hook_is_never_executed(self):
         hook = self.root / 'monitor.sh'

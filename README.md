@@ -156,6 +156,15 @@ This runs a bounded sandbox probe, checks Codex authentication, verifies the nat
 
 ### Preview the workspace
 
+Use repeatable `--exclude-dir NAME` options on both preview and run to exclude exact directory names at every depth:
+
+```bash
+auditctl preview /path/to/project --exclude-dir build --exclude-dir vendor
+auditctl run /path/to/project --host audit-vm --exclude-dir build --exclude-dir vendor
+```
+
+Matching is case-sensitive and literal: `build` excludes `build/` and `src/build/`, but not `building/` or an ordinary file named `build`. Supply a name, not a path or glob. These exclusions override Git ignore negations and apply to tracked files too. Names are recorded in the snapshot manifest. Resume uses the retained snapshot; changing exclusions requires a new run.
+
 ```bash
 auditctl preview /path/to/project
 auditctl preview /path/to/project --details
