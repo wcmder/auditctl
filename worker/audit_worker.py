@@ -98,6 +98,11 @@ def model_failure(result):
         if line.startswith('Error: Daybreak is unavailable for model '):
             message = re.sub(r'[\x00-\x1f\x7f]', ' ', line[7:])[:1000]
             return AuditFailure('Codex model access: ' + message + '. Select a model included in your approved Daybreak access with --model.', 'daybreak_model_unavailable')
+    for line in reversed(output.splitlines()):
+        if line.startswith(('Error:', 'error:')):
+            message = re.sub(r'[\x00-\x1f\x7f]', ' ', line.split(':', 1)[1].strip())[:1000]
+            if message:
+                return AuditFailure('Codex startup: ' + message + '; inspect events.jsonl', 'codex_exit')
     return AuditFailure('Codex did not finish: ' + str(result['exit_code']) + '; inspect events.jsonl', 'codex_exit')
 
 
@@ -645,6 +650,16 @@ def run_delegate(path, args):
                              seconds=min(remaining, agent_timeout_seconds(state(path))), limit=2 * 1024 * 1024 - 4096, output_policy='tail')
     failure = model_failure(result) if result['exit_code'] or result['blocker'] else transport_failure(result['output'])
     if failure:
+        # Preserve the bounded diagnostic tail before returning to the coordinator.
+        # Failed delegates have no usable last message, and their stdout used to
+        # disappear even though the error told users to inspect events.jsonl.
+        with job_lock(path):
+            with open(path / 'events.jsonl', 'ab') as events:
+                events.write((json.dumps({'type': 'auditctl.agent_failure', 'agent_id': agent_id,
+                    'purpose': purpose, 'exit_code': result['exit_code'], 'reason_code': failure.code,
+                    'events_truncated': result.get('output_truncated', False)}) + '\n').encode())
+                events.write(result['output'].encode())
+                events.write(b'\n')
         assignment.update(status='failed', reason=str(failure), reason_code=failure.code)
         atomic_json(directory / 'assignment.json', assignment)
         return {'agent_id': agent_id, 'blocker': str(failure), 'reason_code': failure.code}

@@ -74,6 +74,7 @@ Keep gateway, authentication, filesystem, and lifecycle decisions in their ownin
 - Restrict shared report writes, delegation, and checkpoint inspection to the coordinator. Delegates must not read other agents' checkpoint replies.
 - Follow source and skill pagination through completion, including long single-line files. Do not silently shorten source text and present it as a complete read.
 - Preserve actual provider and startup failure messages where safe. Do not classify quoted source or ordinary tool results as authentication or provider-policy errors.
+- Retain failed delegated-session output tails in the shared event log with trusted agent ID, purpose and exit-code markers. A diagnostic pointing to `events.jsonl` must include the relevant delegate's output there; an empty last-message file must not erase the startup cause.
 - Record provider policy blocks and stop incomplete. Do not retry modified prompts to evade a block. Resuming a recorded policy block requires resolved access and an explicit user acknowledgement.
 
 ## 6. Agent coordination and evidence rules

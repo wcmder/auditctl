@@ -400,6 +400,8 @@ npm run test:vm -- --host audit-vm
 
 ## Model service failures
 
+Failed delegated sessions append their bounded process-output tail to `events.jsonl`, labeled with agent ID, purpose, exit code and reason code. Plain startup errors are included in the failure message when available. Older worker versions discarded those tails, so a generic exit code with an empty agent reply may not be diagnosable from a retained older run. A successful authentication probe does not establish that subsequent delegate startup or provider access will succeed.
+
 auditctl explicitly passes `-c daybreak=true` to both coordinator and delegated Codex commands. This works with user configuration disabled and requires approved Daybreak access on the VM's authenticated account/workspace or API project. Updating the local worker applies this setting to new runs; existing runs and checkpoint resumes retain their original worker code.
 
 A coordinator can also deliberately declare an audit incomplete because coverage or evidence is missing. The worker preserves that specific reason in status and report metadata rather than replacing it with only a completion-marker validation error. An incomplete declaration is not converted into a successful result.

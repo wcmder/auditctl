@@ -16,6 +16,24 @@ spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
+    def test_delegated_startup_error_is_retained_in_downloaded_events(self):
+        path, _ = self.upload()
+        result = {'exit_code': 1, 'output': 'warning\nError: fixed startup failure\n', 'blocker': None}
+        with patch.object(worker, 'bounded_process', return_value=result):
+            failed = worker.tool_call(path, 'delegate', {'purpose': 'recon', 'task': 'fixed fixture'})
+        self.assertEqual(failed['reason_code'], 'codex_exit')
+        self.assertIn('fixed startup failure', failed['blocker'])
+        events = worker.read_regular(path, 'events.jsonl').decode()
+        self.assertIn(failed['agent_id'], events)
+        self.assertIn('auditctl.agent_failure', events)
+        self.assertIn('Error: fixed startup failure', events)
+        worker.incomplete(path, failed['blocker']); worker.finalize_stopped_run(path)
+        bundle = worker.rpc({'action': 'fetch', 'run_id': path.name})
+        retained = next(f for f in bundle['files'] if f['name'] == 'events.jsonl')
+        self.assertIn('fixed startup failure', base64.b64decode(retained['data']).decode())
+        quoted = json.dumps({'type': 'item.completed', 'item': {'result': 'Error: quoted source'}})
+        self.assertNotIn('quoted source', str(worker.model_failure({'exit_code': 1, 'output': quoted, 'blocker': None})))
+
     def test_authentication_probe_uses_selected_model_without_tools_or_source(self):
         path, _ = self.upload()
         worker.update(path, model='gpt-6-sol', timeout_seconds=60, started_at=970)
