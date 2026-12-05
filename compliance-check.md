@@ -1,5 +1,72 @@
 # Complete workspace compliance check
 
+## Latest review — resource and agent-budget changes
+
+Reviewed December 5, 2026 against all twelve groups in [structure.md](structure.md).
+
+**Result: no additional defect found in the new CPU quota, sandbox CPU/wall settings or total-agent budget. C-04/C-05/C-06 remain fixed under the current regressions. One previously acknowledged operational gap, C-07 below, remains open, so this is not an unconditional clean-compliance claim.**
+
+### Current source and scope
+
+- Commit: `7388a3b07e618980dc4afa37a29b71f19a4d9f25`; worktree clean when this review began. Source review included the changes since the earlier `7bc61e1` baseline and their effects on upload, execution, prompts, checkpoints and resume.
+- Code inventory: **33 files** — `src/` 12, `helpers/` 4, `worker/` 1, `scripts/` 2, `test/` 14 — plus package/runtime configuration, ignore rules, dummy host configuration and documentation contracts.
+- Code SHA-256: `a2352a46de9fc8e268abee49a36a569bb235418eed2131d390da0908c39aeb55`. Algorithm: sorted relative `.js`, `.py`, `.swift` paths in those five directories; hash path, NUL, file bytes, NUL for each. Generated caches excluded.
+- This review changed only the compliance report. No source fixes, user-run resumptions, checkpoint migrations, credential changes, runtime upgrades or live model requests were performed.
+
+### New-setting checks
+
+| Setting | Contract checked | Verification |
+| --- | --- | --- |
+| Whole-job CPU | Default 100%; integer 1–6400; aggregate across coordinator, agents, MCP and checks | CLI and VM validation; configured systemd quota; fail-closed cgroup checks; real default 100% and custom 200% kernel values; checkpoint binding and preserved resume setting. |
+| Sandbox CPU | Default 120 CPU seconds per process; integer 1–3600 seconds | Local/upload validation, command construction and agent instructions; real fixture kernel CPU-limit check and process termination using a short two-second override. |
+| Sandbox wall time | Default 180 seconds per check; integer 1–3600 seconds | Local/upload validation; configured timeout and outer watchdog; remaining overall budget clamps execution; real check stopped with a one-second override; unit fixture confirms a 300-second configuration receives a 305-second watchdog rather than the former 35-second ceiling. |
+| Total agents | Default 128; integer 8–1024; separate from concurrent slots | Atomic assignment counting across attempts; former 64 boundary no longer blocks a new 128-budget run; unit rejection at 128 and custom caps; real service launched eight fixed delegates under an eight-assignment budget and rejected a ninth. |
+| Resume compatibility | Resource settings and total capacity stay fixed; overall timeout may change | Sealed configuration includes CPU, sandbox CPU/wall and agent budget; tampering rejected; legitimate resume preserves settings; older missing-budget jobs retain the 64 fallback. |
+| Time units | Overall/agent flags use minutes; sandbox flags explicitly use seconds | Help, README, conversion tests and worker second-based fields agree. |
+
+The new controls do not remove the existing memory, swap, task, network, mount, environment, scratch or source-integrity boundaries. Trusted readiness checks retain their separate short policy. Agent and overall execution deadlines can shorten a sandbox call. More CPU or assignment capacity does not guarantee faster remote inference or provider startup.
+
+### C-07 — P2: local worker edits can still interrupt polling
+
+Source: [remoteRequest](src/pipeline.js#L61).
+
+Every status/fetch/control request rereads the local Python worker file and sends its current bytes to the VM. That control payload is not frozen for the lifetime of the foreground CLI and is not parsed locally before SSH execution. A partial or syntactically invalid edit can therefore terminate local polling, as shown by the previously reported Python quoting traceback. This remains present in the reviewed source.
+
+The VM audit service itself uses its pinned worker and can continue independently. This issue concerns reliability of the local control/polling path, not evidence that the running VM worker was replaced or that uploaded source changed.
+
+Recommended correction: load and syntax-check one control payload per CLI invocation, reuse it for subsequent requests, and preserve the run ID/reconnection diagnostic on transport failure. Add a fixture showing that later local edits cannot change an already-running CLI's control payload. A separate new invocation should intentionally load the newly validated version. Do not silently migrate the VM service's pinned worker.
+
+Status: **open; previously acknowledged, not repaired by the new limit flags.** This is an operational reliability and regression-coverage gap, not a newly demonstrated security-boundary bypass. No live user run was disrupted to reproduce it in this review.
+
+### All-rule coverage
+
+| Group | Current assessment |
+| --- | --- |
+| 1. Ownership | No additional issue found; local validation/presentation and VM enforcement remain in their owning layers. |
+| 2. Repository/configuration | No added dependency or sibling-runtime coupling; new flags, defaults and rejected ranges agree across CLI and worker. |
+| 3. Credentials/connections | Existing dummy-fixture checks passed; authentication remains a fixed provider probe with no target/tools, not a hardware-key attestation. Actual native Keychain error-path testing remains excluded. |
+| 4. Selection/upload | Existing ignore/exclusion, safe-file, hash, immutable-snapshot and duplicate/bound regressions passed; new settings are validated before job publication. |
+| 5. Model/skill/tools | Explicit model/Daybreak, restricted inventory, coordinator-only tools and common failed-session recorder checked; current tests retain the C-05/C-06 corrections. |
+| 6. Coordination/evidence | Configured budget used by assignment enforcement, model instructions and continuation reserves; concurrency remains separate. Existing evidence, candidate, progress and minute-conversion regressions passed. |
+| 7. Sandbox/resources | Real default/custom CPU enforcement and CPU/wall termination fixtures passed. Environment/mount/network/scratch/process controls remain unchanged. |
+| 8. Lifecycle/concurrency | C-04 unit and real-service retention regressions passed. Persistent VM execution remains independent of SSH; local polling reliability is qualified by C-07. |
+| 9. Reports/completion | Schema, source, independent-verification, verified-candidate and large-artifact regressions passed; no model-semantic or exhaustive-coverage guarantee is inferred. |
+| 10. Checkpoint/cleanup | New fields bound into immutable configuration; rejection/preservation and existing archive, cancellation, retention, cleanup and pruning fixtures passed. |
+| 11. Runtime/testing | Offline runtime pins and inventory passed; tests made no model calls. C-07 still lacks the described stability fix and regression. |
+| 12. Documentation | Defaults, ranges, units, resume restrictions and workflow descriptions reviewed; local links/fences and command-free flow document passed static checks. Live model availability was not revalidated. |
+
+### Executed evidence and qualifications
+
+- **38 Node test groups passed**, including the expanded Python regression suite, with zero failures.
+- Real VM fixtures passed: four-way concurrency; total-budget enforcement; default/custom CPU and memory; sandbox CPU/wall termination; namespace/process and scratch controls; cancellation during final validation; failed-service recovery; fetch/retention; resume; normal cleanup; and three-pass coverage continuation.
+- Offline readiness passed: sandbox controls, pinned Node `24.22.3`, Codex `0.172.0`, pinned skill digest/revision, restricted native tools and all ten expected MCP tools. Login-status success does not prove future Daybreak authorization.
+- Python AST parsing, code inventory, tracked-sensitive-path checks, documentation links/fences, command-free flow document and whitespace checks passed. Test execution used the isolated regression sandbox or fixed trusted VM fixtures with no model requests.
+- Root provisioning, exhaustive native macOS Keychain behavior, live provider entitlement/routing, hardware-key eligibility and real model-audit completion remain outside this verification. Artifact transfer remains buffered and subject to available memory/disk despite removed application byte caps.
+
+Earlier sections below describe their own reviewed revisions and fixes. Their hashes are not the inventory of this latest revision.
+
+---
+
 ## Current review — December 5, 2026
 
 **Updated result: C-04, C-05 and C-06 are fixed and verified.** The initial scan identified three defects despite a passing baseline. Their pre-fix observations remain below for traceability; subsequent remediation is recorded here. This section supersedes earlier conclusions below; historical findings and inventory hashes remain historical.
