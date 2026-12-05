@@ -40,6 +40,7 @@ Options: --hosts-file PATH (default: ./hosts.json), --model MODEL,
          --cpu-percent N (default: 100; 100 = one CPU; range: 1–6400),
          --sandbox-cpu-seconds N (default: 120; per process; range: 1–3600),
          --sandbox-wall-seconds N (default: 180; per check; range: 1–3600),
+         --max-agents N (default: 128; total assignments across attempts; range: 8–1024),
          --profile quick|standard|deep, --output PATH, --details, --json, --help
 SSH-key hosts support unencrypted private keys in this release.
 Password hosts prompt securely when setting credentials.
@@ -54,6 +55,7 @@ export async function main(args = process.argv.slice(2)) {
     profile: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' }, 'agent-timeout': { type: 'string' },
     'memory-mib': { type: 'string' }, 'max-concurrent-agents': { type: 'string' },
     'cpu-percent': { type: 'string' },
+    'max-agents': { type: 'string' },
     'sandbox-cpu-seconds': { type: 'string' }, 'sandbox-wall-seconds': { type: 'string' },
     'policy-access-resolved': { type: 'boolean' },
     'exclude-dir': { type: 'string', multiple: true },
@@ -64,7 +66,7 @@ export async function main(args = process.argv.slice(2)) {
   if (['preview', 'run', 'start', 'resume', 'status', 'logs', 'fetch', 'cancel'].includes(positionals[0])) {
     const [action, target, ...extra] = positionals;
     if (!target || extra.length) throw new Error('Supply exactly one workspace path or run ID');
-    const resources = { memoryMib: values['memory-mib'], maxConcurrentAgents: values['max-concurrent-agents'], agentTimeout: values['agent-timeout'], cpuPercent: values['cpu-percent'], sandboxCpuSeconds: values['sandbox-cpu-seconds'], sandboxWallSeconds: values['sandbox-wall-seconds'] };
+    const resources = { memoryMib: values['memory-mib'], maxConcurrentAgents: values['max-concurrent-agents'], agentTimeout: values['agent-timeout'], cpuPercent: values['cpu-percent'], sandboxCpuSeconds: values['sandbox-cpu-seconds'], sandboxWallSeconds: values['sandbox-wall-seconds'], maxAgents: values['max-agents'] };
     if (action === 'run') runOptions({ ...resources, profile: values.profile, timeout: values.timeout, model: values.model });
     if (values['dry-run'] && !['preview', 'run'].includes(action)) throw new Error('--dry-run is supported for preview/run, not ' + action);
     if (action === 'preview' || values['dry-run']) {
@@ -89,7 +91,7 @@ export async function main(args = process.argv.slice(2)) {
     } else {
       if (!validRunId(target)) throw new Error('Invalid run ID');
       if (action === 'resume') {
-        if (values.model || values.profile || values['memory-mib'] || values['max-concurrent-agents'] || values['agent-timeout'] !== undefined || values['cpu-percent'] !== undefined || values['sandbox-cpu-seconds'] !== undefined || values['sandbox-wall-seconds'] !== undefined) throw new Error('Resume preserves the original model, profile, resources, sandbox limits and agent timeout; only overall timeout may change');
+        if (values.model || values.profile || values['memory-mib'] || values['max-concurrent-agents'] || values['agent-timeout'] !== undefined || values['cpu-percent'] !== undefined || values['sandbox-cpu-seconds'] !== undefined || values['sandbox-wall-seconds'] !== undefined || values['max-agents'] !== undefined) throw new Error('Resume preserves the original model, profile, resources, total agent budget, sandbox limits and agent timeout; only overall timeout may change');
         await resumeAudit(host, target, { timeout: values.timeout, detach: values.detach, output: values.output,
           hostAlias: values.host, policyAccessResolved: values['policy-access-resolved'] });
       } else if (action === 'fetch') console.log(JSON.stringify(await fetchRun(host, target, values.output), null, 2));

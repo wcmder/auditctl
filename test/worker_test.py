@@ -16,6 +16,38 @@ spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
+    def test_total_agent_budget_default_enforcement_and_resume_binding(self):
+        path, request = self.upload()
+        self.assertEqual(worker.job_agent_capacity(path), 128)
+        original = worker.state(path); legacy = dict(original); legacy.pop('max_agents')
+        worker.atomic_json(path / 'job.json', legacy)
+        self.assertEqual(worker.job_agent_capacity(path), 64)
+        worker.atomic_json(path / 'job.json', original)
+        def fixed_process(command, **kwargs):
+            Path(command[command.index('--output-last-message') + 1]).write_text('fixed response')
+            return {'exit_code': 0, 'output': '', 'blocker': None}
+        with patch.object(worker, 'assignments', return_value={str(i): {'status': 'completed'} for i in range(64)}), patch.object(worker, 'bounded_process', side_effect=fixed_process):
+            result = worker.run_delegate(path, {'purpose': 'hunter', 'task': 'fixed fixture beyond old cap'})
+        self.assertEqual(result['response'], 'fixed response')
+        with patch.object(worker, 'assignments', return_value={str(i): {} for i in range(128)}):
+            with self.assertRaisesRegex(ValueError, '128 delegated agents'):
+                worker.run_delegate(path, {'purpose': 'hunter', 'task': 'must not execute'})
+        for value in (0, 7, True, 1025, 1.5, '128'):
+            with self.assertRaises(ValueError): worker.agent_capacity({'max_agents': value})
+        worker.update(path, max_agents=8)
+        used = {str(i): {'status': 'failed', 'attempt': i % 2} for i in range(8)}
+        with patch.object(worker, 'assignments', return_value=used), patch.object(worker, 'bounded_process') as process:
+            with self.assertRaisesRegex(ValueError, '8 delegated agents'):
+                worker.run_delegate(path, {'purpose': 'hunter', 'task': 'must not execute'})
+        process.assert_not_called()
+        worker.incomplete(path, 'fixed capacity'); worker.finalize_stopped_run(path)
+        worker.update(path, max_agents=256)
+        with self.assertRaisesRegex(ValueError, 'compatible final checkpoint'):
+            worker.prepare_resume(path, {'runtime_lock': request['runtime_lock']})
+        worker.update(path, max_agents=8)
+        resumed = worker.prepare_resume(path, {'runtime_lock': request['runtime_lock']})
+        self.assertEqual(resumed['max_agents'], 8)
+
     def test_sandbox_time_limits_configure_command_watchdog_and_checkpoint(self):
         path, request = self.upload()
         self.assertEqual(worker.sandbox_settings(worker.state(path)), {'sandbox_cpu_seconds': 120, 'sandbox_wall_seconds': 180})
@@ -470,7 +502,7 @@ class WorkerTests(unittest.TestCase):
     def test_continuation_stops_when_mandatory_agent_reserves_do_not_fit(self):
         path, _ = self.upload()
         worker.atomic_json(path / 'reports' / 'coverage-ledger.json', [{'coverage_id': 'local', 'status': 'deferred', 'starting_paths': ['src/example.txt']}])
-        agents = {str(i): {'status': 'completed', 'purpose': 'recon'} for i in range(61)}
+        agents = {str(i): {'status': 'completed', 'purpose': 'recon'} for i in range(125)}
         with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'), patch.object(worker, 'assignments', return_value=agents), patch.object(worker, 'validate_reports', return_value={'valid': False, 'errors': ['unfinished']}), patch.object(worker, 'bounded_process', return_value={'exit_code': 0, 'output': '', 'blocker': None}) as process:
             worker.audit_job(path)
         self.assertEqual(worker.state(path)['reason_code'], 'coverage_capacity_exhausted')

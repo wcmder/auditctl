@@ -85,11 +85,12 @@ Keep gateway, authentication, filesystem, and lifecycle decisions in their ownin
 - Enforce the concurrency limit with process-held slots, not only with prompt instructions or batch size.
 - CLI `--timeout` and `--agent-timeout` accept whole minutes (1–240), including overall timeout on resume. Convert exactly once at the CLI/pipeline boundary; worker requests, state, checkpoints and enforcement retain seconds. Do not guess whether a numeric input means minutes or seconds.
 - Persist and validate the per-agent timeout locally and on the VM. Bound every delegated session by both its configured limit and the overall time remaining. Batch/slot waits and MCP timeouts must accommodate configured execution without restoring a hidden shorter ceiling; preserve the per-agent setting in checkpoint configuration.
+- Validate and persist the total assignment budget locally and on upload. Enforce it atomically across all assignments and attempts, use it in continuation reserve checks and model instructions, and preserve it in checkpoint configuration. Keep concurrency distinct from the total budget.
 - Batch independent tasks. Preserve ordering when a task depends on a previous result, particularly candidate and final record verification.
 - In standard/deep audits, accepted critic discoveries or reassignments must return to the work queue. A critic being called “final” is not a reason to defer available source or stop after two waves.
 - Enforce continuation in the worker, not only in the coordinator prompt. After a successful coordinator exit, derive pending planned, in-progress, candidate, and deferred work from the ledger and uploaded source. Pending in-snapshot work prevents completion and requires another coordinator pass while execution time and mandatory agent reserves remain.
 - Respect the skill's ledger semantics: finding-bearing units remain `candidate` after verification. A candidate is pending only when its linked final records or required independent verification are missing or invalid. Never erase fingerprint links or relabel such units covered/blocked to satisfy completion. Use the same verification checks for continuation and final validation.
-- Continuation must reuse saved reports, completed assignments and unchanged verified records. Preserve all pass events and the same attempt deadline; do not reset time or the 64-assignment budget for each pass.
+- Continuation must reuse saved reports, completed assignments and unchanged verified records. Preserve all pass events and the same attempt deadline; do not reset time or the configured total assignment budget for each pass.
 - Preserve quick's single-wave behavior and distinguish genuine dependency/deployment blockers from addressable source work. Never automatically continue after provider policy, authentication, model-service, transport, cancellation or execution-resource failures. A failed continuation with no recorded work/evidence progress must stop explicitly as stalled, retaining its checkpoint rather than looping indefinitely.
 - Detect MCP transport closure in delegated sessions even when the model process exits successfully. Record a failed assignment and block subsequent work in that attempt; only explicit resume may start a fresh attempt after recovery.
 - Count newly read character ranges and distinct sandbox-check evidence as continuation progress. Repeated reads/checks, timestamps and prose-only rewrites must not reset the stall guard. Preserve character-range receipts through checkpoints, including additional pages of a long single-line file.
@@ -129,7 +130,7 @@ Keep gateway, authentication, filesystem, and lifecycle decisions in their ownin
 | Whole-job CPU / swap / tasks | 100% CPU default (one core); configurable from 1% to 6400% with `--cpu-percent`; zero swap; 256 tasks |
 | Coordinator execution budget | 30 minutes default; configurable from 1 to 240 minutes per attempt |
 | Delegated session | 20 minutes default; configurable from 1 to 240 minutes with `--agent-timeout`; bounded by the remaining attempt budget |
-| Delegated assignments / resumptions | 64 assignments across the run; at most 32 resumptions |
+| Delegated assignments / resumptions | 128 total assignments default; configurable from 8 to 1024 with `--max-agents`; shared across attempts; at most 32 resumptions |
 | Sandbox scratch / wall time / CPU | 64 MiB; 180 wall seconds per check and 120 CPU seconds per process by default; each time limit configurable from 1 to 3600 seconds |
 | Sandbox address space / processes | 768 MiB per process; 64 processes in its user namespace |
 
@@ -182,7 +183,7 @@ Only the worker may mark the job completed after its independent final checks. A
 - Reuse completed work only where its evidence remains valid. Do not treat earlier verification as approval of changed records.
 - Default local result folders use the manifest project name before the run ID, with an attempt suffix on resumed downloads. Sanitize project labels to one bounded path component; preserve explicit output paths and never rename existing results automatically.
 - Archive the prior attempt before editing its state. Keep downloads from resumed attempts separate from previous local results and refuse overwrites.
-- A resumed attempt may receive a new timeout. Preserve its original model, profile, memory, CPU quota, concurrency, sandbox limits, per-agent timeout, and worker; incompatible changes require a new run.
+- A resumed attempt may receive a new timeout. Preserve its original model, profile, memory, CPU quota, concurrency, total assignment budget, sandbox limits, per-agent timeout, and worker; incompatible changes require a new run.
 - Retain source and controller files for incomplete, failed, and cancelled runs. They do not automatically expire.
 - Remove source and controller working directories only after successful completion and evidence preservation. Keep reports, manifests, checkpoints, logs, validation, and job history available.
 - Delete shared worker code only when no uncleaned run references it. Synchronize worker publication and pruning so pending or retained jobs cannot lose their worker.

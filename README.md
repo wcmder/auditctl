@@ -225,6 +225,15 @@ CPU time is cumulative per process, not elapsed time. The wall limit covers the 
 
 `--memory-mib` accepts integers from 512 to 65536; `--max-concurrent-agents` accepts 1 to 8 (default: 4). Memory covers the entire job, not each agent. The coordinator uses `delegate_batch` to run independent assignments concurrently and `delegate` for individual tasks. Worker-held process locks enforce the concurrency ceiling; dependent review stages still wait for their inputs. Set concurrency to 1 for sequential delegation. More concurrency can overlap model requests but shares the job's CPU and memory limits. Settings are recorded in `job.json` and apply to new runs; existing jobs retain their settings.
 
+`--max-agents` sets the total delegated-assignment budget (default 128; integer range 8–1024). This is separate from `--max-concurrent-agents`, which defaults to four running agents at a time. Reconnaissance, hunters, critics, verifiers and failed assignments all count. Coordinator continuation and resume share the same budget and cannot reset it. The worker reserves capacity for required review/verification and may stop before the exact limit when those reserves no longer fit. For a larger audit:
+
+```bash
+auditctl run /path/to/project --host audit-vm --model gpt-6-sol \
+  --timeout 120 --max-agents 256
+```
+
+This applies to new runs. Existing runs keep their original worker and budget; an old 64-assignment run does not gain capacity by resuming. More capacity allows more model work but does not extend the configured timeout.
+
 The CLI creates one in-memory snapshot, hashes every file, uploads it over SSH into a fresh run directory, and verifies it on the VM. Local edits after snapshot creation do not change that upload. The trusted worker is uploaded automatically. Worker code updates take effect on new runs. If `runtime-lock.json` changes, rerun bootstrap (and provisioning when the Node version changes) to install the newly pinned tools.
 
 The command prints the run ID, polls status, then downloads results to `./audit-results/<project-name>-<run-id>/`. A completed job has passed the skill's findings and coverage validators, source integrity checks, and worker consistency checks. Finding files and line numbers must exist in the snapshot; fingerprints must link to coverage units; covered paths must have actual read receipts; and verification must come from real independent agent assignments. Final records are bound to verifier-approved record hashes. `audit-evidence.json` contains the trusted assignment receipts, while `runtime-lock.json` records the pinned tools. These checks do not prove every security claim correct; review the report and evidence.
@@ -292,7 +301,7 @@ auditctl run /path/to/project --host audit-vm --profile standard
 auditctl run /path/to/project --host audit-vm --profile deep --timeout 120
 ```
 
-Actual duration and model usage depend on workspace size, candidate findings, and required verification; there is no fixed cost or duration multiplier between profiles. Selecting `deep` does not automatically extend the timeout. Any profile may finish incomplete if time, worker capacity, model access, or validation requirements prevent completion. The current worker permits up to 64 delegated agents and bounds each delegated session to 20 minutes by default, configurable with `--agent-timeout`, or the remaining run time, whichever is shorter.
+Actual duration and model usage depend on workspace size, candidate findings, and required verification; there is no fixed cost or duration multiplier between profiles. Selecting `deep` does not automatically extend the timeout. Any profile may finish incomplete if time, worker capacity, model access, or validation requirements prevent completion. The worker defaults to 128 total delegated assignments, configurable with `--max-agents`, and bounds each delegated session to 20 minutes by default, configurable with `--agent-timeout`, or the remaining run time, whichever is shorter.
 
 Each run currently starts without prior-run ledgers. Running `quick` and then `standard` or `deep` starts a new snapshot and audit; the worker does not automatically merge or reuse the previous run's coverage. The prior-evidence behavior described by the skill becomes applicable only when that evidence is supplied through a future reconciliation feature.
 
@@ -340,7 +349,7 @@ auditctl resume <run-id> --host audit-vm --timeout 120
 
 Resume keeps the run ID and creates a new attempt. It verifies the source snapshot, saved evidence, original worker code, runtime pins, and configuration. A fresh coordinator reads the existing reports and completed agent replies through `read_checkpoint`, reuses valid assignments and record verification receipts, and continues unfinished work. Interrupted assignments are marked failed and must be performed again when still required. This restores saved work, not the model's interrupted reasoning or native conversation state. Final source and report validation are still mandatory.
 
-The optional timeout is a fresh execution budget for the resumed attempt; omitting it keeps the previous setting. Model, profile, memory, CPU quota, concurrency, sandbox limits, and the per-agent timeout remain unchanged. `--detach` starts the attempt without waiting. If service startup fails after preparation, use `start` to retry the prepared attempt. A run supports at most 32 resumptions and retains the existing 64-assignment limit across attempts.
+The optional timeout is a fresh execution budget for the resumed attempt; omitting it keeps the previous setting. Model, profile, memory, CPU quota, concurrency, total assignment budget, sandbox limits, and the per-agent timeout remain unchanged. `--detach` starts the attempt without waiting. If service startup fails after preparation, use `start` to retry the prepared attempt. A run supports at most 32 resumptions and retains its original total assignment budget across attempts.
 
 Before restarting, auditctl archives the previous attempt's reports, checkpoint, job state, and available event/check/evidence logs under `attempts/attempt-N/` on the VM. New downloads use `audit-results/<project-name>-<run-id>-attempt-N/` to preserve the earlier local results. `job.json` includes attempt history; the normal download contains the latest attempt and does not bundle all archived attempts.
 

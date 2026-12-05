@@ -33,6 +33,9 @@ test('run validation rejects invalid profiles, budgets and empty explicit model 
   assert.equal(runOptions().agent_timeout_seconds, 1200);
   assert.equal(runOptions({ agentTimeout: '30' }).agent_timeout_seconds, 1800);
   assert.equal(runOptions().sandbox_cpu_seconds, 120);
+  assert.equal(runOptions().max_agents, 128);
+  assert.equal(runOptions({ maxAgents: '256' }).max_agents, 256);
+  for (const value of ['0', '7', '1025', '1.5', 'bad']) assert.throws(() => runOptions({ maxAgents: value }), /max-agents/);
   assert.equal(runOptions().sandbox_wall_seconds, 180);
   assert.equal(runOptions({ sandboxCpuSeconds: '240', sandboxWallSeconds: '300' }).sandbox_wall_seconds, 300);
   for (const value of ['0', '3601', '1.5', 'bad']) {

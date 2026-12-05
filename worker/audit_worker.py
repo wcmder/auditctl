@@ -75,6 +75,18 @@ def remaining_seconds(path):
     return max(1, int(current['timeout_seconds'] - (time.time() - current.get('started_at', time.time()))))
 
 
+def agent_capacity(values):
+    capacity = values.get('max_agents', 128)
+    if type(capacity) is not int or not 8 <= capacity <= 1024:
+        raise ValueError('max_agents must be an integer between 8 and 1024')
+    return capacity
+
+
+def job_agent_capacity(path):
+    # Jobs predating this setting had a fixed 64-assignment budget.
+    return agent_capacity({'max_agents': state(path).get('max_agents', 64)})
+
+
 class UserCancelled(Exception):
     pass
 
@@ -662,8 +674,8 @@ def run_delegate(path, args):
     directory = path / 'control' / 'agents' / agent_id
     with job_lock(path):
         directory.parent.mkdir(exist_ok=True, mode=0o700)
-        if len(assignments(path)) >= 64:
-            raise ValueError('Worker capacity reached (64 delegated agents); record the run as incomplete')
+        if len(assignments(path)) >= job_agent_capacity(path):
+            raise ValueError('Worker capacity reached (' + str(job_agent_capacity(path)) + ' delegated agents); record the run as incomplete')
         staging = directory.parent / ('.' + agent_id)
         staging.mkdir(mode=0o700)
         assignment = {'agent_id': agent_id, 'purpose': purpose, 'fingerprints': fingerprints, 'task': task, 'attempt': state(path).get('attempt', 0), 'task_sha256': hashlib.sha256(task.encode()).hexdigest(),
@@ -1056,7 +1068,7 @@ def checkpoint_config(current):
         config['agent_timeout_seconds'] = current['agent_timeout_seconds']
     if 'cpu_percent' in current:
         config['cpu_percent'] = current['cpu_percent']
-    for name in ('sandbox_cpu_seconds', 'sandbox_wall_seconds'):
+    for name in ('sandbox_cpu_seconds', 'sandbox_wall_seconds', 'max_agents'):
         if name in current:
             config[name] = current[name]
     return config
@@ -1378,7 +1390,7 @@ Sandbox checks allow ''' + str(sandbox_settings(job)['sandbox_cpu_seconds']) + '
 Each delegated agent may run for at most ''' + str(agent_timeout_seconds(job)) + ''' seconds, further bounded by the remaining attempt time.
 Run ID: ''' + path.name + '''. Profile: ''' + job['profile'] + '''. Source commit, dirty status, snapshot digest and exact file hashes are supplied by list_files.
 ''' + ('Reuse the retained ledger from this run; disclose earlier attempt failures and the excluded-file coverage gap.' if job.get('attempt', 0) else 'There are no prior ledgers in this run; explicitly disclose this and the excluded-file coverage gap.') + '''
-The hard worker capacity is 64 delegated assignments across all attempts; there is no additional user agent-count budget. A wall-clock timeout may terminate this run; write metadata and coverage progressively.
+The strict run budget is ''' + str(job_agent_capacity(path)) + ''' delegated assignments across all attempts. Count recon, hunters, critics, verification and failed assignments; reserve required critics and verification before hunting. Record this total invocation budget in run metadata. A wall-clock timeout may terminate this run; write metadata and coverage progressively.
 For standard/deep, a critic finding accepted missing or reassigned work starts another hunter wave, post-wave critic and distinct final-clean critic. There is no two-wave limit. Do not defer available source merely because a critic was called final; continue while time and mandatory critic/verification reserves remain. Keep genuine missing-dependency/deployment blockers separate from other addressable work. The audit scope is the uploaded workspace; do not invent a narrower user scope or confuse files skipped in your review with files excluded from upload.
 Write all seven shared artifacts through write_report. Use validator-compatible arrays for findings and ledger.
 Set run-metadata.run_id to this run ID, profile to the chosen profile, and snapshot_sha256, source_ref and dirty to the exact list_files values.
@@ -1491,7 +1503,7 @@ def audit_job(path):
                 prompt += 'Read pending work and completed replies through read_checkpoint, then address the ledger units below. '
                 prompt += 'Reuse completed recon and unchanged verified records. Reconcile already-verified candidate units instead of repeating their entire investigation. '
                 prompt += 'Do not merely rewrite incomplete metadata or report prose. Reserve critics and verification; stop only for genuine blockers or exhausted resources.\n'
-                prompt += json.dumps({'remaining_seconds': remaining, 'agent_slots_remaining': 64 - len(assignments(path)), 'pending_work': work[:10]})
+                prompt += json.dumps({'remaining_seconds': remaining, 'agent_slots_remaining': job_agent_capacity(path) - len(assignments(path)), 'pending_work': work[:10]})
             result = bounded_process(codex_args(path), cwd=path / 'control', env={'HOME': str(Path.home()), 'PATH': PATH_ENV},
                                      input_data=prompt.encode(), seconds=remaining, limit=8 * 1024 * 1024 - 4096, output_policy='tail')
             with job_lock(path):
@@ -1523,7 +1535,7 @@ def audit_job(path):
             needed = 4 if any(unit['stage'] == 'hunt' for unit in work) else 2
             if remaining <= 0:
                 raise AuditFailure('Coverage remains unfinished and the attempt time budget is exhausted', 'wall_clock_limit')
-            if 64 - len(assignments(path)) < needed:
+            if job_agent_capacity(path) - len(assignments(path)) < needed:
                 raise AuditFailure('Coverage remains unfinished; agent capacity cannot reserve further work, critics and verification', 'coverage_capacity_exhausted')
             progress = coverage_progress(path, work)
             if previous_progress == progress:
@@ -1575,6 +1587,7 @@ def upload(request):
         resources = resource_settings(request)
         sandbox_limits = sandbox_settings(request)
         agent_timeout = agent_timeout_seconds(request)
+        capacity = agent_capacity(request)
         manifest = request['snapshot']['manifest']
         if manifest.get('snapshot_sha256') != record_hash(manifest['files']):
             raise ValueError('Upload snapshot digest does not match its file manifest')
@@ -1625,7 +1638,7 @@ def upload(request):
                 raise ValueError('Timeout must be between 60 and 14400 seconds')
             atomic_json(path / 'job.json', {'run_id': run_id, 'status': 'uploaded', 'worker': str(worker), 'profile': profile,
                                          'model': request.get('model'), 'timeout_seconds': timeout, 'agent_timeout_seconds': agent_timeout, 'created_at': time.time(),
-                                         'checkpoint_version': 1, 'attempt': 0, **resources, **sandbox_limits})
+                                         'checkpoint_version': 1, 'attempt': 0, 'max_agents': capacity, **resources, **sandbox_limits})
         doctor(path)
         return state(path)
     except Exception:

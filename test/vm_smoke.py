@@ -171,10 +171,15 @@ ns['update'](p,worker=str(runner))
 results=ns['delegate_batch'](p,{'tasks':[{'purpose':'recon','task':'fixed integration fixture'}]*4})['results']
 intervals=[json.loads(r['response']) for r in results]
 assert max(r['start'] for r in intervals)<min(r['end'] for r in intervals), intervals
-(p/'parallel-result.json').write_text(json.dumps({'agents':len(results),'kernel':ns['cgroup_values']()}))
+ns['delegate_batch'](p,{'tasks':[{'purpose':'recon','task':'second fixed fixture wave'}]*4})
+assert len(ns['assignments'](p))==8
+try:ns['delegate_agent'](p,{'purpose':'hunter','task':'must not start a ninth assignment'})
+except ValueError as error:assert '8 delegated agents' in str(error),error
+else:raise AssertionError('assignment budget was not enforced')
+(p/'parallel-result.json').write_text(json.dumps({'agents':len(results),'max_agents':ns['state'](p)['max_agents'],'kernel':ns['cgroup_values']()}))
 ns['update'](p,status='completed')
 '''
-        parallel = fixture(parallel_script)
+        parallel = fixture(parallel_script, max_agents=8)
         worker.rpc({'action': 'start', 'run_id': parallel.name})
         deadline = time.monotonic() + 15
         while not worker.state(parallel).get('cleanup', {}).get('completed_at') and time.monotonic() < deadline:
@@ -182,6 +187,7 @@ ns['update'](p,status='completed')
         assert worker.state(parallel).get('cleanup', {}).get('completed_at'), worker.state(parallel)
         parallel_result = json.loads((parallel / 'parallel-result.json').read_text())
         assert parallel_result['agents'] == 4
+        assert parallel_result['max_agents'] == 8
         worker.check_cgroup_values(parallel_result['kernel'])
 
         completed = fixture('''import json,os,pathlib,sys
@@ -254,7 +260,7 @@ time.sleep(90)
         assert (failed / 'attempts' / 'attempt-0' / 'checkpoint.json').exists()
         assert worker.verify_source(failed)
         return {'aggregate_limits': parallel_result['kernel'], 'custom_memory_bytes': int(kernel['memory.max']), 'custom_cpu_percent': 200,
-                'parallel_agents': parallel_result['agents'], 'running_cancel': 'passed', 'queued_cancel': 'passed',
+                'parallel_agents': parallel_result['agents'], 'total_agent_budget_enforced': 'passed', 'running_cancel': 'passed', 'queued_cancel': 'passed',
                 'failed_service_recovery': 'passed', 'fetch_incomplete': 'passed', 'failure_retention': 'passed',
                 'checkpoint_resume': 'passed', 'normal_exit_cleanup': 'passed', 'final_validation_cancel_retention': 'passed',
                 'sandbox_under_controller_load': 'passed', 'sandbox_process_limit': 'passed',
