@@ -143,7 +143,16 @@ export function formatProgress(job, now = Date.now()) {
       parts.push(`last tool: ${p.last_activity.tool} ${age}s ago`);
     }
   }
-  return parts.join('; ');
+  return colorAuditStatus(parts.join('; '), job.status);
+}
+
+function colorAuditStatus(message, status, color = process.stdout.isTTY === true && process.env.NO_COLOR === undefined && process.env.TERM !== 'dumb') {
+  return color ? `\x1b[${status === 'completed' ? 32 : 31}m${message}\x1b[0m` : message;
+}
+
+export function formatAuditOutcome(job, color) {
+  const message = `Audit ${job.status}${job.reason ? ': ' + job.reason : ''}`;
+  return colorAuditStatus(message, job.status, color);
 }
 
 export async function waitForAuthentication(host, runId, timeout, {
@@ -201,7 +210,7 @@ async function waitForRun(host, runId, timeout, options) {
     const job = await remoteRequest(host, { action: 'status', run_id: runId });
     const terminal = ['completed', 'incomplete', 'cancelled'].includes(job.status);
     if (job.status !== last || Date.now() - lastUpdate >= 30000) {
-      console.log(terminal ? `Audit ${job.status}${job.reason ? ': ' + job.reason : ''}` : formatProgress(job));
+      console.log(terminal ? formatAuditOutcome(job) : formatProgress(job));
       last = job.status;
       lastUpdate = Date.now();
     }
