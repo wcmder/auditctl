@@ -1,6 +1,27 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatProgress, resourceOptions, runOptions, timeoutSeconds } from '../src/pipeline.js';
+import { formatProgress, resourceOptions, runOptions, timeoutSeconds, waitForAuthentication } from '../src/pipeline.js';
+
+test('authentication waiting requires a result and preserves failed/terminal states', async () => {
+  const runId = 'run-' + '1'.repeat(32);
+  let calls = 0, pauses = 0;
+  const passed = { run_id: runId, status: 'running', auth_preflight: { status: 'passed' } };
+  const actual = await waitForAuthentication({}, runId, 60, {
+    request: async (_host, request) => {
+      assert.equal(request.action, 'status'); assert.equal(request.run_id, runId);
+      return ++calls === 1 ? { status: 'running', auth_preflight: { status: 'checking' } } : passed;
+    }, pause: async () => { pauses++; }
+  });
+  assert.equal(actual, passed); assert.equal(calls, 2); assert.equal(pauses, 1);
+  for (const job of [{ status: 'running', auth_preflight: { status: 'failed', reason_code: 'daybreak_auth_required' } },
+                     { status: 'incomplete', reason: 'runtime unavailable' }, { status: 'cancelled' }]) {
+    assert.equal(await waitForAuthentication({}, runId, 60, { request: async () => job }), job);
+  }
+  let time = 0;
+  await assert.rejects(waitForAuthentication({}, runId, 60, {
+    request: async () => ({ status: 'queued' }), now: () => time, pause: async () => { time += 200000; }
+  }), /Stopped waiting for authentication/);
+});
 
 test('run validation rejects invalid profiles, budgets and empty explicit model IDs', () => {
   assert.equal(runOptions({ model: 'gpt-6-sol' }).model, 'gpt-6-sol');
@@ -37,5 +58,6 @@ test('progress shows measured activity without implying completion', () => {
   assert.match(text, /106 source files read; 7\/7 reports written/);
   assert.match(text, /last tool: read_source 15s ago/);
   assert.match(formatProgress({ status: 'running', created_at: 100 }, 120000), /20s elapsed/);
+  assert.match(formatProgress({ status: 'running', created_at: 100, auth_preflight: { status: 'checking' } }, 120000), /checking model authentication/);
   assert.match(formatProgress({ status: 'running', created_at: 100, coordinator_pass: 2, continuation: { pending_units: 6 } }, 120000), /coordinator pass 2; 6 coverage units queued for this pass/);
 });

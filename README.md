@@ -177,6 +177,12 @@ Built-in exclusions cover `.git/`, `.auditctl/`, `.aws/`, `.ssh/`, `.codex/`, `.
 
 ### Upload and run
 
+Before starting the coordinator or delegated agents, each new worker attempt checks Codex login status and makes one small authentication probe using the selected model with Daybreak enabled. This happens on the VM after upload, inside the job's resource limits and overall timeout. The CLI waits for the result and prints authentication success before the `Run run-…` summary; failure prints the diagnostic instead. Even `--detach` waits for this startup result before returning. Progress shows `checking model authentication`. The fixed probe has no MCP tools or project content and may consume a small amount of model usage. Login checks take at most 20 seconds; the provider probe takes at most two minutes, further bounded by the attempt time remaining.
+
+Codex handles its credential refresh; auditctl does not read, decode, log or copy token values. Missing login, revoked authentication, provider errors, a failed acknowledgement or a probe timeout stops the attempt incomplete before reconnaissance or hunters start. Working files remain available for resume after reauthentication. Every attempt checks again; probes are not cached. `preview`, dry runs and `remote doctor` make no model request.
+
+A successful probe proves that the fixed request succeeded at that time. It does not attest hardware-key authentication or guarantee later Daybreak authorization: a later request can still receive a provider authentication/access error. Existing pinned workers do not gain this startup check automatically.
+
 Start with a bounded quick profile:
 
 ```bash

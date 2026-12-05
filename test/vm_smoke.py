@@ -41,6 +41,10 @@ exec(''' + repr(original_worker) + ''',ns)
 p=pathlib.Path(sys.argv[2]);ns['ROOT']=p.parent.parent
 original=ns['bounded_process'];passes=[]
 def fixed_process(command,**kwargs):
+ if command[-2:]==['login','status']:return {'exit_code':0,'output':'fixed login','blocker':None}
+ if '--output-last-message' in command:
+  pathlib.Path(command[command.index('--output-last-message')+1]).write_text('AUDITCTL_AUTH_OK')
+  return {'exit_code':0,'output':'','blocker':None}
  if 'exec' not in command:return original(command,**kwargs)
  passes.append(kwargs['seconds']);stage=len(passes)
  for name in ns['REPORTS']:ns['atomic_bytes'](p/'reports'/name,b'fixed fixture')
@@ -51,6 +55,7 @@ ns['bounded_process']=fixed_process;ns['runtime_check']=lambda path: {}
 ns['validate_reports']=lambda path:{'valid':not ns['pending_coverage'](path),'errors':[]}
 ns['audit_job'](p)
 assert ns['state'](p)['status']=='completed',ns['state'](p)
+assert ns['state'](p)['auth_preflight']['status']=='passed',ns['state'](p)
 assert len(passes)==3 and passes[-1]<=passes[0],passes
 (p/'continuation-result.json').write_text(json.dumps({'passes':len(passes),'model_requests':0}))
 '''

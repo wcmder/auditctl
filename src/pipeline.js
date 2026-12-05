@@ -120,6 +120,7 @@ export function resultDirectory(result, output) {
 export function formatProgress(job, now = Date.now()) {
   const elapsed = Math.max(0, Math.floor(now / 1000 - (job.started_at ?? job.created_at)));
   const parts = [`Audit ${job.status} (${Math.floor(elapsed / 60)}m ${elapsed % 60}s elapsed)`];
+  if (job.auth_preflight?.status === 'checking') parts.push('checking model authentication');
   if (job.coordinator_pass > 1) parts.push(`coordinator pass ${job.coordinator_pass}`);
   if (job.continuation?.pending_units) parts.push(`${job.continuation.pending_units} coverage units queued for this pass`);
   const p = job.progress;
@@ -135,17 +136,38 @@ export function formatProgress(job, now = Date.now()) {
   return parts.join('; ');
 }
 
+export async function waitForAuthentication(host, runId, timeout, {
+  request = remoteRequest, pause = () => new Promise(resolve => setTimeout(resolve, 2000)), now = Date.now
+} = {}) {
+  const deadline = now() + (timeout + 120) * 1000;
+  while (now() < deadline) {
+    const job = await request(host, { action: 'status', run_id: runId });
+    if (job.auth_preflight?.status === 'passed') return job;
+    if (job.auth_preflight?.status === 'failed' || ['completed', 'incomplete', 'cancelled'].includes(job.status)) return job;
+    await pause();
+  }
+  throw new Error(`Stopped waiting for authentication; inspect auditctl status ${runId} before retrying`);
+}
+
 export async function runAudit(host, workspace, options = {}) {
   const resources = runOptions(options);
   const { profile, timeout_seconds: timeout } = resources;
   const snapshot = await snapshotWorkspace(workspace, { hostsFile: options.hostsFile, output: options.output, maxWorkspaceMib: options.maxWorkspaceMib, excludeDirs: options.excludeDirs });
   if (!snapshot.manifest.files.length) throw new Error('Workspace contains no eligible files');
   const runId = 'run-' + randomUUID().replaceAll('-', '');
-  console.log(`Run ${runId}: ${snapshot.manifest.files.length} files, ${snapshot.manifest.total_bytes} bytes; profile ${profile}; memory ${resources.memory_mib} MiB; up to ${resources.max_concurrent_agents} concurrent agents; timeout ${timeout / 60} min; agent timeout ${resources.agent_timeout_seconds / 60} min`);
+  console.log(`Checking VM authentication for ${runId}...`);
   await remoteRequest(host, { action: 'upload', run_id: runId, snapshot, profile, timeout_seconds: timeout, model: options.model, ...resources });
   await remoteRequest(host, { action: 'start', run_id: runId });
+  const checked = await waitForAuthentication(host, runId, timeout);
+  if (checked.auth_preflight?.status !== 'passed') {
+    console.log(`Authentication check failed: ${checked.reason || checked.auth_preflight?.reason_code || 'VM job stopped before authentication completed'}`);
+    if (options.detach) { process.exitCode = 2; return checked; }
+    return waitForRun(host, runId, timeout, options);
+  }
+  console.log(`Authentication check passed: Codex login and model request succeeded (${resources.model ?? 'Codex default model'}; Daybreak enabled).`);
+  console.log(`Run ${runId}: ${snapshot.manifest.files.length} files, ${snapshot.manifest.total_bytes} bytes; profile ${profile}; memory ${resources.memory_mib} MiB; up to ${resources.max_concurrent_agents} concurrent agents; timeout ${timeout / 60} min; agent timeout ${resources.agent_timeout_seconds / 60} min`);
   console.log(`Started on VM. Reconnect with: auditctl status ${runId} --host ${options.hostAlias}`);
-  if (options.detach) return { run_id: runId, status: 'queued' };
+  if (options.detach) return checked;
   return waitForRun(host, runId, timeout, options);
 }
 

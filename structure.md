@@ -46,6 +46,7 @@ Keep gateway, authentication, filesystem, and lifecycle decisions in their ownin
 - Keep administrator provisioning separate from unprivileged auditing. Do not grant the auditor account general sudo access.
 - Pass a needed sudo password through protected stdin, not a shell argument or persistent file.
 - Keep model login on the VM separate from local SSH authentication. A stored login status is not proof that its token remains valid or that every model is authorized.
+- Gate each worker attempt before coordinator/delegated analysis with Codex login status and a bounded fixed provider probe using the same model and Daybreak configuration. Expose no audit tools or target content to the probe. Let Codex manage token refresh; never inspect or export token values. Record only safe status, not credentials or raw probe transcripts. Fail closed before analysis, retain failed attempts for recovery, and recheck on resume. Document that the probe consumes model usage and cannot attest hardware-key/session eligibility or guarantee later access. Keep default tests and offline readiness checks model-free.
 
 ## 4. Workspace selection and upload rules
 
@@ -96,6 +97,7 @@ Keep gateway, authentication, filesystem, and lifecycle decisions in their ownin
 - Bind verifier output to its fingerprint, proposed record hash, verdict, and actual source reads. An approval of an earlier record must not approve a modified final claim.
 - Keep each agent's returned work separate from shared reports. Only the coordinator reconciles it into the canonical report files.
 - Keep activity counters distinct from audit completeness. Files read may be partially reviewed; written reports may still be drafts; idle time may be model inference.
+- Print an actual authentication result before the new-run summary, including detached runs. Poll the worker's preflight state; never label a planned check as passed. Preserve failed-run diagnostics/results and report the run ID if waiting is interrupted.
 
 ## 7. Sandbox and resource rules
 

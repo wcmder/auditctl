@@ -1236,7 +1236,7 @@ def mcp(path, role='coordinator'):
         print(json.dumps(response), flush=True)
 
 
-def codex_args(path, role='coordinator'):
+def codex_args(path, role='coordinator', *, with_tools=True):
     worker = state(path)['worker']
     configs = {
         'daybreak': True,
@@ -1254,10 +1254,49 @@ def codex_args(path, role='coordinator'):
     for feature in ('shell_tool', 'unified_exec', 'multi_agent', 'multi_agent_v2', 'apps', 'plugins', 'remote_plugin', 'hooks', 'browser_use', 'computer_use', 'image_generation', 'view_image', 'shell_snapshot', 'skill_mcp_dependency_install', 'workspace_dependencies'):
         args.extend(['--disable', feature])
     for key, value in configs.items():
+        if not with_tools and key.startswith('mcp_servers.'):
+            continue
         args.extend(['-c', key + '=' + json.dumps(value, separators=(',', ':'))])
     if state(path).get('model'):
         args.extend(['--model', state(path)['model']])
     return args + ['-']
+
+
+def authentication_preflight(path):
+    """Let Codex refresh/validate its credentials; never inspect or export tokens."""
+    update(path, auth_preflight={'status': 'checking'})
+    env = {'HOME': str(Path.home()), 'PATH': PATH_ENV}
+    codex = shutil.which('codex', path=PATH_ENV) or 'codex'
+    login = bounded_process([codex, 'login', 'status'], env=env, seconds=min(20, remaining_seconds(path)))
+    if login['exit_code'] or login['blocker']:
+        update(path, auth_preflight={'status': 'failed', 'reason_code': 'codex_auth_required'})
+        raise AuditFailure('Codex authentication preflight failed: sign in with auditctl remote codex login --host <host>, then resume.', 'codex_auth_required')
+    # No workspace, skill, reports, MCP tools or target-controlled prompt is sent.
+    reply = path / 'control' / ('auth-probe-' + uuid.uuid4().hex + '.txt')
+    command = codex_args(path, with_tools=False)
+    command[-1:-1] = ['--output-last-message', str(reply)]
+    try:
+        result = bounded_process(command, cwd=path / 'control', env=env,
+            input_data=b'Authentication readiness check before an authorized defensive source-code audit. Do not use tools or inspect files. Reply with exactly AUDITCTL_AUTH_OK.',
+            seconds=min(120, remaining_seconds(path)), limit=256 * 1024, output_policy='tail')
+        failure = model_failure(result)
+        if result['exit_code'] or result['blocker'] or failure.code != 'codex_exit':
+            raise failure
+        try:
+            response = read_regular(reply.parent, reply.name, 4096).decode('utf8').strip()
+        except (OSError, ValueError):
+            response = ''
+        if response != 'AUDITCTL_AUTH_OK':
+            raise AuditFailure('Codex authentication preflight did not return the required acknowledgement; audit agents were not started.', 'auth_preflight_failed')
+    except AuditFailure as error:
+        update(path, auth_preflight={'status': 'failed', 'reason_code': error.code})
+        raise
+    finally:
+        reply.unlink(missing_ok=True)
+    checked = {'status': 'passed', 'checked_at': time.time(), 'model': state(path).get('model'),
+               'scope': 'fixed provider request; not a guarantee of later Daybreak authorization'}
+    update(path, auth_preflight=checked)
+    return checked
 
 
 def audit_prompt(path, continuing=False):
@@ -1378,6 +1417,7 @@ def audit_job(path):
         doctor(path)
         # Refuse incompatible runtime configuration before a model request is made.
         runtime = runtime_check(path)
+        authentication_preflight(path)
         update(path, runtime_versions=runtime.get('versions') if isinstance(runtime, dict) else None,
                aggregate_limits={'memory_bytes': job_memory(path), 'tasks': JOB_TASKS, 'cpu_percent': 100, 'swap_bytes': 0})
         deadline = time.monotonic() + max(0, state(path)['timeout_seconds'] - (time.time() - state(path)['started_at']))

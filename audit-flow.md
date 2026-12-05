@@ -187,6 +187,10 @@ If stopping an uncertain start cannot be confirmed, the job remains marked for c
 
 ## 7. The worker starts the Codex coordinator
 
+Before coordinator analysis, the worker checks login status and runs a fixed authentication probe using the selected model and Daybreak setting. Codex manages credential refresh. The probe has no audit MCP tools or source content and requests only a fixed acknowledgement. It runs within the job cgroup and remaining overall timeout, with a two-minute provider-call ceiling and a separate twenty-second login-status ceiling. It makes one small model request per attempt; previews, dry runs and offline readiness checks remain model-free.
+
+Missing credentials, provider/authentication failures, probe timeout or a missing acknowledgement stops the attempt before any reconnaissance or hunter assignment. Only safe checking/passed/failed status and diagnostics are recorded; token values and raw probe transcripts are not retained. A failed attempt preserves its uploaded working files for explicit recovery and resume. Resume performs the check again in workers that implement it. Success validates that fixed request at that time; it cannot attest hardware-key authentication or guarantee that later audit requests will pass provider checks.
+
 Inside the service, the worker:
 
 1. Changes status to `running`.
@@ -330,6 +334,8 @@ A run status and a finding verdict describe different things:
 | Finding `rejected` | Validation refuted the candidate claim. |
 
 ## 13. The local CLI polls and downloads results
+
+For a new run, the CLI first polls the worker's authentication-preflight state. It prints the actual success result before the run summary, or the failure diagnostic if startup validation stops. Detached runs also wait for this result, then return while audit analysis continues on the VM. The waiting step does not make a second provider request.
 
 By default, the Mac polls status approximately every 10 seconds and displays progress approximately every 30 seconds. Progress includes elapsed time, running and completed assignments, failed assignments, distinct source files read, report files written, and the most recent tool activity. These are activity counters, not a completion percentage: a read may cover only part of a file, and a written report may still be a draft. A quiet interval can mean the model is reasoning or waiting for a response. The VM job runs independently of each SSH connection.
 

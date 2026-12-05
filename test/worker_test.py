@@ -16,6 +16,63 @@ spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
+    def test_authentication_probe_uses_selected_model_without_tools_or_source(self):
+        path, _ = self.upload()
+        worker.update(path, model='gpt-6-sol', timeout_seconds=60, started_at=970)
+        calls = []
+        def fake_process(command, **kwargs):
+            calls.append((command, kwargs))
+            if 'exec' in command:
+                Path(command[command.index('--output-last-message') + 1]).write_text('AUDITCTL_AUTH_OK\n')
+            return {'exit_code': 0, 'output': '', 'blocker': None}
+        with patch.object(worker.time, 'time', return_value=1000), patch.object(worker, 'bounded_process', side_effect=fake_process):
+            result = self.preflight_impl(path)
+        self.assertEqual(result['status'], 'passed')
+        self.assertEqual(calls[0][0][-2:], ['login', 'status'])
+        command, options = calls[1]
+        self.assertEqual(command[command.index('--model') + 1], 'gpt-6-sol')
+        self.assertIn('daybreak=true', command)
+        self.assertFalse(any('mcp_servers.' in arg for arg in command))
+        self.assertEqual(options['seconds'], 30)
+        self.assertNotIn(b'fixture source', options['input_data'])
+        self.assertEqual(list((path / 'control').glob('auth-probe-*')), [])
+        self.assertEqual(worker.assignments(path), {})
+
+    def test_authentication_probe_rejects_daybreak_error_even_after_zero_exit(self):
+        path, _ = self.upload()
+        message = 'This session was not authenticated with one of your authorized hardware keys.'
+        event = json.dumps({'type': 'error', 'message': message})
+        def fake_process(command, **kwargs):
+            if 'exec' not in command:
+                return {'exit_code': 0, 'output': '', 'blocker': None}
+            Path(command[command.index('--output-last-message') + 1]).write_text('AUDITCTL_AUTH_OK')
+            return {'exit_code': 0, 'output': event, 'blocker': None}
+        with patch.object(worker, 'bounded_process', side_effect=fake_process):
+            with self.assertRaises(worker.AuditFailure) as caught: self.preflight_impl(path)
+        self.assertEqual(caught.exception.code, 'daybreak_auth_required')
+        self.assertEqual(worker.state(path)['auth_preflight']['status'], 'failed')
+        self.assertEqual(list((path / 'control').glob('auth-probe-*')), [])
+
+    def test_authentication_probe_fails_closed_on_missing_login_or_acknowledgement(self):
+        path, _ = self.upload()
+        with patch.object(worker, 'bounded_process', return_value={'exit_code': 1, 'output': 'not logged in', 'blocker': None}) as process:
+            with self.assertRaises(worker.AuditFailure) as caught: self.preflight_impl(path)
+        self.assertEqual(caught.exception.code, 'codex_auth_required')
+        self.assertEqual(process.call_count, 1)
+        with patch.object(worker, 'bounded_process', return_value={'exit_code': 0, 'output': '', 'blocker': None}):
+            with self.assertRaises(worker.AuditFailure) as caught: self.preflight_impl(path)
+        self.assertEqual(caught.exception.code, 'auth_preflight_failed')
+
+    def test_authentication_failure_stops_before_coordinator_and_delegation(self):
+        path, _ = self.upload()
+        failure = worker.AuditFailure('fixed invalid session', 'daybreak_auth_required')
+        with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'), patch.object(worker, 'authentication_preflight', side_effect=failure), patch.object(worker, 'bounded_process') as process:
+            worker.audit_job(path)
+        process.assert_not_called()
+        self.assertEqual(worker.state(path)['reason_code'], 'daybreak_auth_required')
+        self.assertEqual(worker.assignments(path), {})
+        self.assertEqual(worker.state(path)['status'], 'incomplete')
+
     def test_agent_timeout_default_override_and_remaining_attempt_bound(self):
         path, _ = self.upload()
         self.assertEqual(worker.state(path)['agent_timeout_seconds'], 1200)
@@ -637,6 +694,10 @@ finally:
         self.original = worker.ROOT
         worker.ROOT = self.root
         worker.CODE = Path(spec.origin).read_text()
+        self.preflight_impl = worker.authentication_preflight
+        preflight_patch = patch.object(worker, 'authentication_preflight', return_value={'status': 'passed'})
+        preflight_patch.start()
+        self.addCleanup(preflight_patch.stop)
 
     def tearDown(self):
         worker.ROOT = self.original
