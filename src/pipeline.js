@@ -143,7 +143,7 @@ export function formatProgress(job, now = Date.now()) {
       parts.push(`last tool: ${p.last_activity.tool} ${age}s ago`);
     }
   }
-  return colorAuditStatus(parts.join('; '), job.status);
+  return parts.join('; ');
 }
 
 function colorAuditStatus(message, status, color = process.stdout.isTTY === true && process.env.NO_COLOR === undefined && process.env.TERM !== 'dumb') {

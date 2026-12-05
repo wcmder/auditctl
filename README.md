@@ -315,7 +315,7 @@ auditctl run /path/to/project --host audit-vm --profile quick --detach
 
 While waiting, `run` prints progress approximately every 30 seconds: elapsed time, running/completed/failed agent counts, active assignment purposes, distinct source files read, reports written, and the latest tool activity when available. These are activity counters, not a completion percentage; written reports may still be drafts and files read may be only partially reviewed. A quiet period can mean the model is reasoning or waiting on a request, rather than a stalled job. `status` includes the same progress data in JSON. Existing jobs expose counts from their saved evidence, but tool activity timestamps require a job started with the updated worker.
 
-In an interactive terminal, `Audit completed` is green; every other audit status is red, including running, queued, validating, cancelling, incomplete and cancelled. Redirected output and terminals using `NO_COLOR` or `TERM=dumb` remain plain text.
+In an interactive terminal, only the final audit result is colored: `Audit completed` is green and every other terminal result is red. Normal progress messages remain plain. Redirected output and terminals using `NO_COLOR` or `TERM=dumb` remain plain text.
 
 The VM worker runs independently of SSH. If polling is interrupted or the connection drops, reconnect using its printed run ID:
 
