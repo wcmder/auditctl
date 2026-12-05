@@ -34,6 +34,7 @@ const help = `auditctl — remote security audit setup
 Options: --hosts-file PATH (default: ./hosts.json), --model MODEL,
          --timeout MINUTES (default: 30, range: 1–240),
          --agent-timeout MINUTES (default: 20, range: 1–240),
+         --exclude-dir NAME (repeatable; exclude matching directory names at any depth),
          --max-workspace-mib N (default: 64, maximum: 128),
          --memory-mib N (default: 4096), --max-concurrent-agents N (default: 4),
          --profile quick|standard|deep, --output PATH, --details, --json, --help
@@ -50,9 +51,11 @@ export async function main(args = process.argv.slice(2)) {
     profile: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' }, 'agent-timeout': { type: 'string' },
     'memory-mib': { type: 'string' }, 'max-concurrent-agents': { type: 'string' },
     'policy-access-resolved': { type: 'boolean' },
+    'exclude-dir': { type: 'string', multiple: true },
     output: { type: 'string' }, detach: { type: 'boolean' }, json: { type: 'boolean' }, details: { type: 'boolean' }, 'max-workspace-mib': { type: 'string' }
   } });
   if (values.help || positionals.length === 0) { console.log(help); return; }
+  if (values['exclude-dir'] && !['preview', 'run'].includes(positionals[0])) throw new Error('--exclude-dir is supported only for preview and run');
   if (['preview', 'run', 'start', 'resume', 'status', 'logs', 'fetch', 'cancel'].includes(positionals[0])) {
     const [action, target, ...extra] = positionals;
     if (!target || extra.length) throw new Error('Supply exactly one workspace path or run ID');
@@ -60,7 +63,7 @@ export async function main(args = process.argv.slice(2)) {
     if (action === 'run') runOptions({ ...resources, profile: values.profile, timeout: values.timeout, model: values.model });
     if (values['dry-run'] && !['preview', 'run'].includes(action)) throw new Error('--dry-run is supported for preview/run, not ' + action);
     if (action === 'preview' || values['dry-run']) {
-      const snapshot = await snapshotWorkspace(target, { includeData: false, hostsFile: values['hosts-file'], maxWorkspaceMib: values['max-workspace-mib'] });
+      const snapshot = await snapshotWorkspace(target, { includeData: false, hostsFile: values['hosts-file'], maxWorkspaceMib: values['max-workspace-mib'], excludeDirs: values['exclude-dir'] });
       if (values.json) console.log(JSON.stringify(snapshot.manifest, null, 2));
       else {
         console.log(`${snapshot.manifest.files.length} files, ${(snapshot.manifest.total_bytes / 1024 / 1024).toFixed(2)} MiB (${snapshot.manifest.total_bytes} bytes)`);
@@ -77,7 +80,7 @@ export async function main(args = process.argv.slice(2)) {
     const host = await loadHost(values.host, values['hosts-file']);
     if (action === 'run') {
       await runAudit(host, target, { profile: values.profile, model: values.model, timeout: values.timeout,
-        detach: values.detach, output: values.output, hostsFile: values['hosts-file'], hostAlias: values.host, maxWorkspaceMib: values['max-workspace-mib'], ...resources });
+        detach: values.detach, output: values.output, hostsFile: values['hosts-file'], hostAlias: values.host, maxWorkspaceMib: values['max-workspace-mib'], excludeDirs: values['exclude-dir'], ...resources });
     } else {
       if (!validRunId(target)) throw new Error('Invalid run ID');
       if (action === 'resume') {

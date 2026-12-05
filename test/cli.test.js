@@ -28,6 +28,17 @@ test('linked command works and run dry-run needs neither host nor credentials', 
     const source = join(directory, 'source');
     await mkdir(source);
     await writeFile(join(source, 'fixture.txt'), 'fixture');
+    await mkdir(join(source, 'nested/cache'), { recursive: true });
+    await mkdir(join(source, 'build'));
+    await writeFile(join(source, 'nested/cache/skip.txt'), 'excluded');
+    await writeFile(join(source, 'build/skip.txt'), 'excluded');
+    for (const action of ['preview', 'run']) {
+      const result = JSON.parse(await run(process.execPath, [entry, action, source, '--dry-run', '--json', '--exclude-dir', 'cache', '--exclude-dir', 'build']));
+      assert.deepEqual(result.files.map(file => file.path), ['fixture.txt']);
+      assert.deepEqual(result.exclude_dirs, ['build', 'cache']);
+    }
+    await assert.rejects(run(process.execPath, [entry, 'preview', source, '--exclude-dir', '../cache']), /directory name/);
+    await assert.rejects(run(process.execPath, [entry, 'status', 'run-' + '1'.repeat(32), '--exclude-dir', 'cache']), /only for preview and run/);
     for (const args of [['--profile', 'invalid'], ['--timeout', '0'], ['--agent-timeout', '0'], ['--model', '']]) {
       await assert.rejects(run(process.execPath, [entry, 'run', source, '--dry-run', ...args]));
     }

@@ -11,6 +11,33 @@ spec.loader.exec_module(snapshot)
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_exclude_directory_names_at_every_depth_without_excluding_same_named_files(self):
+        for directory in ('build', 'src/build', 'src/cache', 'src/building', 'BUILD', 'files'):
+            (self.root / directory).mkdir(parents=True, exist_ok=True)
+            (self.root / directory / 'source.txt').write_text('fixture')
+        (self.root / 'files/build').write_text('same-named file')
+        (self.root / '.gitignore').write_text('!src/build/source.txt\n')
+        self.git('add', '.')
+        result = snapshot.snapshot(self.root, exclude_dirs=['build', 'cache', 'build'])
+        paths = {f['path'] for f in result['manifest']['files']}
+        self.assertEqual(paths, {'.gitignore', 'src/building/source.txt', 'BUILD/source.txt', 'files/source.txt', 'files/build'})
+        self.assertEqual(result['manifest']['exclude_dirs'], ['build', 'cache'])
+        self.assertEqual(paths, {f['path'] for f in snapshot.snapshot(self.root, include_data=False, exclude_dirs=['cache', 'build'])['manifest']['files']})
+
+    def test_exclude_directory_names_in_non_git_workspace(self):
+        import shutil
+        shutil.rmtree(self.root / '.git')
+        (self.root / 'nested/cache').mkdir(parents=True)
+        (self.root / 'nested/cache/secret.txt').write_text('excluded')
+        (self.root / 'keep.txt').write_text('included')
+        result = snapshot.snapshot(self.root, exclude_dirs=['cache'])
+        self.assertEqual([f['path'] for f in result['manifest']['files']], ['keep.txt'])
+
+    def test_exclude_directory_names_reject_paths_and_control_characters(self):
+        for names in ([''], ['.'], ['..'], ['/tmp'], ['a/b'], ['a\\b'], ['a\n'], ['a\0'], 'cache', [42]):
+            with self.assertRaisesRegex(ValueError, '--exclude-dir'):
+                snapshot.snapshot(self.root, exclude_dirs=names)
+
     def test_large_source_file_uses_total_workspace_budget_without_per_file_cap(self):
         data = b'x' * (5 * 1024 * 1024)
         (self.root / 'large.txt').write_bytes(data)

@@ -40,10 +40,10 @@ def git(root, args, **kwargs):
                           env=env, capture_output=True, **kwargs)
 
 
-def excluded(path, extra):
+def excluded(path, extra, exclude_dirs=()):
     parts = path.split('/')
     name = parts[-1]
-    return (path in extra or any(p in DENIED_DIRS for p in parts)
+    return (path in extra or any(p in exclude_dirs for p in parts[:-1]) or any(p in DENIED_DIRS for p in parts)
             or name.endswith(('.pem', '.key', '.p12', '.pfx'))
             or name in {'id_rsa', 'id_ed25519', 'id_ecdsa'}
             or (name.startswith('.env') and name not in {'.env.example', '.env.sample', '.env.template'}))
@@ -78,7 +78,10 @@ def safe_read(root_fd, path, remaining_bytes):
         os.close(fd)
 
 
-def snapshot(root, extra=(), include_data=True, max_workspace_mib=DEFAULT_WORKSPACE_MIB):
+def snapshot(root, extra=(), include_data=True, max_workspace_mib=DEFAULT_WORKSPACE_MIB, exclude_dirs=()):
+    if not isinstance(exclude_dirs, (list, tuple)) or any(not isinstance(name, str) or not name or name in ('.', '..') or '/' in name or '\\' in name or any(ord(c) < 32 or ord(c) == 127 for c in name) for name in exclude_dirs):
+        raise ValueError('--exclude-dir requires a directory name, not a path (no slash, backslash, dot, dot-dot or control characters)')
+    exclude_dirs = set(exclude_dirs)
     if type(max_workspace_mib) is not int or not 1 <= max_workspace_mib <= MAX_WORKSPACE_MIB:
         raise ValueError('max-workspace-mib must be an integer between 1 and 128')
     max_total = max_workspace_mib * 1024 * 1024
@@ -95,7 +98,9 @@ def snapshot(root, extra=(), include_data=True, max_workspace_mib=DEFAULT_WORKSP
         stages = git(root, [*prefix, 'ls-files', '--stage', '-z', '--', '.'])
         if stages.returncode:
             raise ValueError(stages.stderr.decode(errors='replace'))
-        if any(record.startswith(b'160000 ') for record in stages.stdout.split(b'\0')):
+        submodules = {record.split(b'\t', 1)[1].decode('utf8', errors='strict') for record in stages.stdout.split(b'\0') if record.startswith(b'160000 ')}
+        excluded_submodules = {path for path in submodules if any(part in exclude_dirs for part in path.split('/'))}
+        if submodules - excluded_submodules:
             raise ValueError('Submodules are not supported; select a workspace without submodules')
         candidates = git(root, [*prefix, 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '.'])
         if candidates.returncode:
@@ -111,7 +116,7 @@ def snapshot(root, extra=(), include_data=True, max_workspace_mib=DEFAULT_WORKSP
         try:
             for raw in paths:
                 path = raw.decode('utf8', errors='strict')
-                if raw in ignored_paths or excluded(path, extra):
+                if path in excluded_submodules or raw in ignored_paths or excluded(path, extra, exclude_dirs):
                     skipped.append({'path': path, 'reason': 'excluded'})
                     continue
                 try:
@@ -139,6 +144,7 @@ def snapshot(root, extra=(), include_data=True, max_workspace_mib=DEFAULT_WORKSP
                              'snapshot_sha256': hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
                              'source_ref': commit.stdout.decode().strip() if commit and commit.returncode == 0 else None,
                              'dirty': bool(dirty.stdout) if dirty else None, 'files': manifest, 'total_bytes': total,
+                             'exclude_dirs': sorted(exclude_dirs),
                              'limits': {'max_workspace_mib': max_workspace_mib, 'max_file_bytes': None, 'max_files': MAX_FILES},
                              'skipped': skipped}, 'files': files}
         if len(json.dumps(result['manifest']).encode()) > 4 * 1024 * 1024:
@@ -149,7 +155,7 @@ def snapshot(root, extra=(), include_data=True, max_workspace_mib=DEFAULT_WORKSP
 if __name__ == '__main__':
     try:
         request = json.load(sys.stdin)
-        print(json.dumps(snapshot(request['workspace'], request.get('exclude', []), request.get('include_data', True), request.get('max_workspace_mib', DEFAULT_WORKSPACE_MIB))))
+        print(json.dumps(snapshot(request['workspace'], request.get('exclude', []), request.get('include_data', True), request.get('max_workspace_mib', DEFAULT_WORKSPACE_MIB), request.get('exclude_dirs', []))))
     except Exception as error:
         print('Snapshot failed: ' + str(error), file=sys.stderr)
         sys.exit(1)

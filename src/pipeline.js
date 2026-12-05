@@ -35,7 +35,7 @@ export function runOptions(options = {}) {
 }
 const DOWNLOAD_NAMES = new Set(['run-metadata.json', 'architecture.md', 'coverage-ledger.json', 'findings.json', 'REPORT.md', 'FINDINGS-DETAIL.md', 'NEEDS-VALIDATION.md', 'job.json', 'manifest.json', 'runtime-lock.json', 'audit-evidence.json', 'validation.json', 'events.jsonl', 'checks.jsonl', 'checkpoint.json']);
 
-export async function snapshotWorkspace(workspace, { includeData = true, hostsFile = 'hosts.json', output, maxWorkspaceMib = 64 } = {}) {
+export async function snapshotWorkspace(workspace, { includeData = true, hostsFile = 'hosts.json', output, maxWorkspaceMib = 64, excludeDirs = [] } = {}) {
   const limit = Number(maxWorkspaceMib);
   if (!Number.isInteger(limit) || limit < 1 || limit > 128) throw new Error('--max-workspace-mib must be an integer between 1 and 128');
   const root = resolve(workspace);
@@ -44,7 +44,7 @@ export async function snapshotWorkspace(workspace, { includeData = true, hostsFi
     throw new Error('Choose an output directory outside the audited workspace, or use the default audit-results directory');
   }
   const response = await run('python3', [fileURLToPath(new URL('../helpers/snapshot.py', import.meta.url))], {
-    input: JSON.stringify({ workspace: root, exclude: exclusions, include_data: includeData, max_workspace_mib: limit }),
+    input: JSON.stringify({ workspace: root, exclude: exclusions, exclude_dirs: excludeDirs, include_data: includeData, max_workspace_mib: limit }),
     maxOutput: 192 * 1024 * 1024
   });
   return JSON.parse(response);
@@ -138,7 +138,7 @@ export function formatProgress(job, now = Date.now()) {
 export async function runAudit(host, workspace, options = {}) {
   const resources = runOptions(options);
   const { profile, timeout_seconds: timeout } = resources;
-  const snapshot = await snapshotWorkspace(workspace, { hostsFile: options.hostsFile, output: options.output, maxWorkspaceMib: options.maxWorkspaceMib });
+  const snapshot = await snapshotWorkspace(workspace, { hostsFile: options.hostsFile, output: options.output, maxWorkspaceMib: options.maxWorkspaceMib, excludeDirs: options.excludeDirs });
   if (!snapshot.manifest.files.length) throw new Error('Workspace contains no eligible files');
   const runId = 'run-' + randomUUID().replaceAll('-', '');
   console.log(`Run ${runId}: ${snapshot.manifest.files.length} files, ${snapshot.manifest.total_bytes} bytes; profile ${profile}; memory ${resources.memory_mib} MiB; up to ${resources.max_concurrent_agents} concurrent agents; timeout ${timeout / 60} min; agent timeout ${resources.agent_timeout_seconds / 60} min`);
