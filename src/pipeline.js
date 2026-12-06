@@ -30,7 +30,7 @@ export function runOptions(options = {}) {
   const resources = resourceOptions(options);
   const profile = options.profile ?? 'standard';
   if (!['quick', 'standard', 'deep'].includes(profile)) throw new Error('Profile must be quick, standard or deep');
-  const timeout = timeoutSeconds(options.timeout ?? 30);
+  const timeout = timeoutSeconds(options.timeout ?? 180);
   const agentTimeout = timeoutSeconds(options.agentTimeout ?? 20, '--agent-timeout');
   const maxAgents = Number(options.maxAgents ?? 128);
   if (!Number.isInteger(maxAgents) || maxAgents < 8 || maxAgents > 1024) throw new Error('--max-agents must be an integer between 8 and 1024');

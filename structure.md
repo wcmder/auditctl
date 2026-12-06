@@ -128,7 +128,7 @@ Keep gateway, authentication, filesystem, and lifecycle decisions in their ownin
 | Whole-job memory | 4096 MiB default; configurable from 512 to 65536 MiB |
 | Concurrent delegated agents | 4 default; configurable from 1 to 8, excluding the coordinator |
 | Whole-job CPU / swap / tasks | 100% CPU default (one core); configurable from 1% to 6400% with `--cpu-percent`; zero swap; 256 tasks |
-| Coordinator execution budget | 30 minutes default; configurable from 1 to 240 minutes per attempt |
+| Coordinator execution budget | 180 minutes default; configurable from 1 to 240 minutes per attempt |
 | Delegated session | 20 minutes default; configurable from 1 to 240 minutes with `--agent-timeout`; bounded by the remaining attempt budget |
 | Delegated assignments / resumptions | 128 total assignments default; configurable from 8 to 1024 with `--max-agents`; shared across attempts; at most 32 resumptions |
 | Sandbox scratch / wall time / CPU | 64 MiB; 180 wall seconds per check and 120 CPU seconds per process by default; each time limit configurable from 1 to 3600 seconds |
@@ -170,7 +170,7 @@ Only the worker may mark the job completed after its independent final checks. A
 - Do not accept unfinished planned, in-progress, or candidate coverage as completed work. Preserve disclosed blocked, deferred, and out-of-scope work according to the skill contract.
 - A verified `needs_validation` finding can be final at that verdict while its deployment/evidence blocker remains unresolved. Verify the accuracy of the stated limitation; do not require it to become confirmed before its ledger unit is considered reconciled. Run consistency diagnostics even when metadata still declares incomplete, so missing links or receipts are visible.
 - Distinguish findings from gaps: only confirmed findings receive severity; needs-validation records retain their exact missing evidence or deployment fact.
-- After all final checks pass, the worker regenerates REPORT.md, FINDINGS-DETAIL.md and NEEDS-VALIDATION.md from the validated structured records before publishing completion. Render record text literally and escape invisible controls; model-authored architecture remains contextual. Incomplete runs retain drafts.
+- After all final checks pass, the worker regenerates REPORT.md, FINDINGS-DETAIL.md and NEEDS-VALIDATION.md from the validated structured records before publishing completion. Render an overall summary and readable Markdown descriptions and fields, escaping record text and invisible controls; model-authored architecture remains contextual. Incomplete runs retain drafts.
 - Escape terminal control characters in displayed logs, errors and remote values; retain original downloaded evidence. Apply result colors only after escaping.
 - Derive human-readable conclusions from the final structured records. Missing or empty findings are not proof that the target is secure.
 - Preserve validation output and trusted evidence outside the uploaded source. Structural validation does not prove every security claim correct or establish exhaustive coverage.

@@ -33,7 +33,7 @@ const help = `auditctl — remote security audit setup
   auditctl cancel RUN_ID --host NAME
 
 Options: --hosts-file PATH (default: ./hosts.json), --model MODEL,
-         --timeout MINUTES (default: 30, range: 1–240),
+         --timeout MINUTES (default: 180, range: 1–240),
          --agent-timeout MINUTES (default: 20, range: 1–240),
          --exclude-dir NAME (repeatable; exclude matching directory names at any depth),
          --max-workspace-mib N (default: 64, maximum: 128),

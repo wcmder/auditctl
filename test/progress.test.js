@@ -28,7 +28,7 @@ test('run validation rejects invalid profiles, budgets and empty explicit model 
   for (const model of ['', ' gpt-6-sol', 'gpt-6-sol\n', 42, null]) assert.throws(() => runOptions({ model }), /model/);
   assert.throws(() => runOptions({ profile: 'unknown' }), /Profile/);
   assert.throws(() => runOptions({ timeout: '0' }), /timeout/);
-  assert.equal(runOptions().timeout_seconds, 1800);
+  assert.equal(runOptions().timeout_seconds, 10800);
   assert.equal(runOptions({ timeout: '120' }).timeout_seconds, 7200);
   assert.equal(runOptions().agent_timeout_seconds, 1200);
   assert.equal(runOptions({ agentTimeout: '30' }).agent_timeout_seconds, 1800);

@@ -1,5 +1,9 @@
 # Complete workspace compliance check
 
+## Report presentation update — December 6, 2026
+
+Final finding reports now use readable Markdown instead of JSON blocks. They begin with an overall result summary; each finding starts with its title and description, followed by labeled detail fields. Nested evidence, remediation and other fields remain available. Reports still derive from validated records, escape embedded Markdown and invisible controls, and leave findings.json unchanged. All 40 sandbox regression groups passed, including the narrative-rendering regression. The December 5 description of literal JSON blocks below is historical and is superseded by this presentation update.
+
 ## Focused remediation — December 5, 2026
 
 The supplied self-audit reported no confirmed vulnerabilities. This follow-up hardens specific suspected paths and repairs the previously acknowledged C-07 reliability bug; it is not a new full compliance certification.

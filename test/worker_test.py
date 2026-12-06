@@ -30,8 +30,17 @@ class WorkerTests(unittest.TestCase):
         self.assertIn('needs_validation: 1', report)
         detail = (path / 'reports' / 'NEEDS-VALIDATION.md').read_text()
         self.assertNotIn('\u202e', detail)
-        self.assertIn('\\u202e', detail)
-        self.assertEqual(detail.count('\n```'), 2)
+        self.assertIn('u202e', detail)
+        self.assertNotIn('```', detail)
+        self.assertIn('## spoof', detail)
+        self.assertLess(detail.index('## Overall summary'), detail.index('## spoof'))
+        summary = detail.split('## spoof')[0]
+        self.assertIn('**spoof', summary)
+        self.assertIn('(needs validation):', summary)
+        self.assertIn('Fake conclusion', summary)
+        self.assertIn('0 confirmed findings, 1 requiring validation', detail)
+        self.assertNotIn('\n# Fake conclusion', detail)
+        self.assertIn('### Fingerprint', detail)
         self.assertEqual((path / 'reports' / 'findings.json').read_bytes(), before)
 
     def test_total_agent_budget_default_enforcement_and_resume_binding(self):
@@ -510,7 +519,7 @@ class WorkerTests(unittest.TestCase):
         worker.atomic_json(path / 'reports' / 'coverage-ledger.json', [{'coverage_id': 'local', 'status': 'deferred', 'starting_paths': ['src/example.txt']}])
         clock = [0.0]
         def fake_process(command, **kwargs):
-            clock[0] += 1801
+            clock[0] += worker.state(path)['timeout_seconds'] + 1
             return {'exit_code': 0, 'output': '', 'blocker': None}
         with patch.object(worker, 'doctor'), patch.object(worker, 'ensure_job_limits'), patch.object(worker, 'runtime_check'), patch.object(worker, 'validate_reports', return_value={'valid': False, 'errors': ['unfinished']}), patch.object(worker.time, 'monotonic', side_effect=lambda: clock[0]), patch.object(worker, 'bounded_process', side_effect=fake_process) as process:
             worker.audit_job(path)

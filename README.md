@@ -189,7 +189,7 @@ Start with a bounded quick profile:
 auditctl run /path/to/project --host audit-vm --profile quick --timeout 30
 ```
 
-`--timeout` is the maximum coordinator execution time in minutes, between 1 and 240; the default is 30. It is not a dollar or token budget. `--model MODEL` selects a Codex model; otherwise Codex chooses its default. Audits make model requests using the VM's authenticated account, and source contents read by the agent are sent to its model provider.
+`--timeout` is the maximum coordinator execution time in minutes, between 1 and 240; the default is 180. It is not a dollar or token budget. `--model MODEL` selects a Codex model; otherwise Codex chooses its default. Audits make model requests using the VM's authenticated account, and source contents read by the agent are sent to its model provider.
 
 `--agent-timeout` sets each delegated agent's limit in minutes: default 20, allowed range 1–240. Every agent is also bounded by the overall attempt time remaining. A delegated timeout still ends the audit incomplete; it does not automatically retry the failed task. Both limits appear in the run summary. For example, a two-hour run with a 30-minute per-agent limit:
 
@@ -451,4 +451,4 @@ The pipeline supports Codex on a provisioned Ubuntu/Debian VM and local macOS Ke
 
 ### Final report integrity
 
-On successful completion, auditctl generates `REPORT.md`, `FINDINGS-DETAIL.md` and `NEEDS-VALIDATION.md` from the validated `findings.json`. Detail reports retain full records as literal JSON blocks; `architecture.md` remains model-authored context. Incomplete runs retain draft reports for diagnosis and resume. Displayed logs escape terminal controls, while downloaded evidence retains its original bytes. Independent VM operators should use separate Unix accounts.
+On successful completion, auditctl generates `REPORT.md`, `FINDINGS-DETAIL.md` and `NEEDS-VALIDATION.md` from the validated `findings.json`. Detail reports present an overall summary followed by readable descriptions and all record fields in Markdown; `architecture.md` remains model-authored context. Incomplete runs retain draft reports for diagnosis and resume. Displayed logs escape terminal controls, while downloaded evidence retains its original bytes. Independent VM operators should use separate Unix accounts.
