@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { safeTerminal } from '../src/terminal.js';
+import { safeTerminal, blueRunSummary } from '../src/terminal.js';
 import { formatAuditOutcome } from '../src/pipeline.js';
 test('terminal display escapes source controls while retaining text and trusted status colors', () => {
   const raw = 'source\u202e\x1b[2J\rspoof\n\t正常';
@@ -10,4 +10,6 @@ test('terminal display escapes source controls while retaining text and trusted 
   assert.ok(outcome.endsWith('\x1b[0m'));
   assert.ok(outcome.includes('\\u202e'));
   assert.equal((outcome.match(/\x1b/g) || []).length, 2);
+  assert.equal(blueRunSummary(raw, true), `\x1b[34m${safeTerminal(raw)}\x1b[0m`);
+  assert.equal(blueRunSummary(raw, false), safeTerminal(raw));
 });

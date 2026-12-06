@@ -1,4 +1,4 @@
-import { print, safeTerminal } from './terminal.js';
+import { print, safeTerminal, blueRunSummary } from './terminal.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolve, relative } from 'node:path';
@@ -183,7 +183,7 @@ export async function runAudit(host, workspace, options = {}) {
     return waitForRun(host, runId, timeout, options);
   }
   print(`Authentication check passed: Codex login and model request succeeded (${resources.model ?? 'Codex default model'}; Daybreak enabled).`);
-  print(`Run ${runId}: ${snapshot.manifest.files.length} files, ${snapshot.manifest.total_bytes} bytes; profile ${profile}; memory ${resources.memory_mib} MiB; CPU ${resources.cpu_percent}%; up to ${resources.max_concurrent_agents} concurrent agents; max ${resources.max_agents} total agents; timeout ${timeout / 60} min; agent timeout ${resources.agent_timeout_seconds / 60} min`);
+  console.log(blueRunSummary(`Run ${runId}: ${snapshot.manifest.files.length} files, ${snapshot.manifest.total_bytes} bytes; profile ${profile}; memory ${resources.memory_mib} MiB; CPU ${resources.cpu_percent}%; up to ${resources.max_concurrent_agents} concurrent agents; max ${resources.max_agents} total agents; timeout ${timeout / 60} min; agent timeout ${resources.agent_timeout_seconds / 60} min`));
   print(`Started on VM. Reconnect with: auditctl status ${runId} --host ${options.hostAlias}`);
   if (options.detach) return checked;
   return waitForRun(host, runId, timeout, options);

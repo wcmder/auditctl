@@ -4,3 +4,8 @@ export function safeTerminal(value) {
     character => `\\u${character.codePointAt(0).toString(16).padStart(4, '0')}`);
 }
 export const print = value => console.log(safeTerminal(value));
+
+export function blueRunSummary(value, color = process.stdout.isTTY === true && process.env.NO_COLOR === undefined && process.env.TERM !== 'dumb') {
+  const message = safeTerminal(value);
+  return color ? `\x1b[34m${message}\x1b[0m` : message;
+}
