@@ -78,6 +78,28 @@ def safe_read(root_fd, path, remaining_bytes):
         os.close(fd)
 
 
+def validate_excluded_directories(root, names):
+    """Match actual directory basenames, including empty and Git-ignored trees."""
+    missing = set(names)
+    if not missing:
+        return
+    def walk_error(error):
+        raise ValueError('Cannot verify --exclude-dir directories: ' + str(error)) from error
+    # fwalk does not follow symlinks, including during descent after a rename.
+    for _, directories, _, directory_fd in os.fwalk(root, follow_symlinks=False, onerror=walk_error):
+        for name in missing.intersection(directories):
+            try:
+                info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+            except OSError as error:
+                walk_error(error)
+            if stat.S_ISDIR(info.st_mode):
+                missing.remove(name)
+        if not missing:
+            return
+    raise ValueError('--exclude-dir directory name(s) not found in workspace: '
+                     + ', '.join(repr(name) for name in sorted(missing)))
+
+
 def snapshot(root, extra=(), include_data=True, max_workspace_mib=DEFAULT_WORKSPACE_MIB, exclude_dirs=()):
     if not isinstance(exclude_dirs, (list, tuple)) or any(not isinstance(name, str) or not name or name in ('.', '..') or '/' in name or '\\' in name or any(ord(c) < 32 or ord(c) == 127 for c in name) for name in exclude_dirs):
         raise ValueError('--exclude-dir requires a directory name, not a path (no slash, backslash, dot, dot-dot or control characters)')
@@ -88,6 +110,7 @@ def snapshot(root, extra=(), include_data=True, max_workspace_mib=DEFAULT_WORKSP
     root = Path(root).resolve(strict=True)
     if not root.is_dir():
         raise ValueError('Workspace must be a directory')
+    validate_excluded_directories(root, exclude_dirs)
     with tempfile.TemporaryDirectory(prefix='auditctl-index-') as temp:
         probe = git(root, ['rev-parse', '--show-toplevel'])
         repository = probe.returncode == 0

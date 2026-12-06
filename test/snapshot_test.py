@@ -33,6 +33,20 @@ class SnapshotTests(unittest.TestCase):
         result = snapshot.snapshot(self.root, exclude_dirs=['cache'])
         self.assertEqual([f['path'] for f in result['manifest']['files']], ['keep.txt'])
 
+    def test_exclude_directory_names_require_real_directory_matches(self):
+        (self.root / 'file-only').write_text('not a directory')
+        (self.root / 'ignored/empty').mkdir(parents=True)
+        (self.root / '.gitignore').write_text('ignored/\n')
+        (self.root / 'ignored/cache').mkdir()
+        result = snapshot.snapshot(self.root, exclude_dirs=['ignored', 'empty', 'cache'])
+        self.assertEqual(result['manifest']['exclude_dirs'], ['cache', 'empty', 'ignored'])
+        (self.root / 'alias').symlink_to(self.root / 'ignored', target_is_directory=True)
+        for name in ('missing', 'file-only', 'alias', 'EMPTY', self.root.name):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'not found in workspace'):
+                snapshot.snapshot(self.root, exclude_dirs=[name])
+        with self.assertRaisesRegex(ValueError, "'absent-a', 'absent-z'"):
+            snapshot.snapshot(self.root, exclude_dirs=['ignored', 'absent-z', 'absent-a'])
+
     def test_exclude_directory_names_reject_paths_and_control_characters(self):
         for names in ([''], ['.'], ['..'], ['/tmp'], ['a/b'], ['a\\b'], ['a\n'], ['a\0'], 'cache', [42]):
             with self.assertRaisesRegex(ValueError, '--exclude-dir'):

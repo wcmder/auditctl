@@ -38,6 +38,9 @@ test('linked command works and run dry-run needs neither host nor credentials', 
       assert.deepEqual(result.exclude_dirs, ['build', 'cache']);
     }
     await assert.rejects(run(process.execPath, [entry, 'preview', source, '--exclude-dir', '../cache']), /directory name/);
+    for (const action of ['preview', 'run']) {
+      await assert.rejects(run(process.execPath, [entry, action, source, '--dry-run', '--exclude-dir', 'typo']), /not found in workspace.*typo/);
+    }
     await assert.rejects(run(process.execPath, [entry, 'status', 'run-' + '1'.repeat(32), '--exclude-dir', 'cache']), /only for preview and run/);
     for (const args of [['--profile', 'invalid'], ['--timeout', '0'], ['--agent-timeout', '0'], ['--cpu-percent', '0'], ['--model', '']]) {
       await assert.rejects(run(process.execPath, [entry, 'run', source, '--dry-run', ...args]));

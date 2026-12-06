@@ -156,7 +156,7 @@ This runs a bounded sandbox probe, checks Codex authentication, verifies the nat
 
 ### Preview the workspace
 
-Use repeatable `--exclude-dir NAME` options on both preview and run to exclude exact directory names at every depth:
+Use repeatable `--exclude-dir NAME` options on both preview and run to exclude exact directory names at every depth. Each name must match an actual directory in the workspace; unmatched names cause an error before upload. Empty and Git-ignored directories count; regular files and symlinks do not:
 
 ```bash
 auditctl preview /path/to/project --exclude-dir build --exclude-dir vendor

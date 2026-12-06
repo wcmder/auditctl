@@ -51,7 +51,7 @@ Keep gateway, authentication, filesystem, and lifecycle decisions in their ownin
 ## 4. Workspace selection and upload rules
 
 - Preview and execution must use the same selection implementation. Execution takes a fresh snapshot of the selected workspace.
-- Repeatable `--exclude-dir` values are exact, case-sensitive directory basenames applied at every depth in preview and run. Reject paths and control characters; do not exclude same-named regular files. Explicit directory exclusions override Git negations, apply to tracked content, and are recorded in the manifest. Excluded submodule trees are omitted; other submodules remain unsupported.
+- Repeatable `--exclude-dir` values are exact, case-sensitive directory basenames applied at every depth in preview and run. Reject paths and control characters; do not exclude same-named regular files. Each requested name must match a real directory below the workspace root, including empty and ignored directories; report unmatched names before upload and never follow symlinks to find matches. Explicit directory exclusions override Git negations, apply to tracked content, and are recorded in the manifest. Excluded submodule trees are omitted; other submodules remain unsupported.
 - Apply all applicable root and nested Git ignore rules with their normal scope, precedence, and negations. Apply ignore rules to tracked files as well.
 - Preserve inherited ignore behavior when the selected workspace is a repository subdirectory, and nested ignore behavior for directories outside a Git repository.
 - Apply built-in exclusions for credentials, auditctl state, agent configuration, dependency directories, and generated results in addition to Git ignore rules. Exclude the selected local host configuration.
