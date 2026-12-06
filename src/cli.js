@@ -32,7 +32,7 @@ const help = `auditctl — remote security audit setup
   auditctl fetch RUN_ID --host NAME [--output PATH]
   auditctl cancel RUN_ID --host NAME
 
-Options: --hosts-file PATH (default: ./hosts.json), --model MODEL,
+Options: --hosts-file PATH (default: ./hosts.json), --model MODEL (default: gpt-6-sol),
          --timeout MINUTES (default: 180, range: 1–240),
          --agent-timeout MINUTES (default: 20, range: 1–240),
          --exclude-dir NAME (repeatable; exclude matching directory names at any depth),

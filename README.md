@@ -189,7 +189,7 @@ Start with a bounded quick profile:
 auditctl run /path/to/project --host audit-vm --profile quick --timeout 30
 ```
 
-`--timeout` is the maximum coordinator execution time in minutes, between 1 and 240; the default is 180. It is not a dollar or token budget. `--model MODEL` selects a Codex model; otherwise Codex chooses its default. Audits make model requests using the VM's authenticated account, and source contents read by the agent are sent to its model provider.
+`--timeout` is the maximum coordinator execution time in minutes, between 1 and 240; the default is 180. It is not a dollar or token budget. `--model MODEL` selects a Codex model; the default is `gpt-6-sol`. Audits make model requests using the VM's authenticated account, and source contents read by the agent are sent to its model provider.
 
 `--agent-timeout` sets each delegated agent's limit in minutes: default 20, allowed range 1–240. Every agent is also bounded by the overall attempt time remaining. A delegated timeout still ends the audit incomplete; it does not automatically retry the failed task. Both limits appear in the run summary. For example, a two-hour run with a 30-minute per-agent limit:
 
@@ -247,7 +247,7 @@ auditctl run ../sdn/versa --host audit-vm --profile standard \
   --model gpt-6-sol --timeout 120
 ```
 
-Use the exact model ID, including the `gpt-` prefix; `gtp-6-sol` is a typo. Without `--model`, Codex selects its default, which may be incompatible with your Daybreak access. auditctl does not automatically switch models or turn off Daybreak. Resume preserves the original model; changing it requires a new run.
+Use the exact model ID, including the `gpt-` prefix; `gtp-6-sol` is a typo. Without `--model`, auditctl uses `gpt-6-sol` for both the coordinator and delegated agents. auditctl does not automatically switch models or turn off Daybreak. Resume preserves the original model; changing it requires a new run.
 
 #### Daybreak Blue model guidance
 

@@ -39,7 +39,7 @@ export function runOptions(options = {}) {
   for (const [flag, value] of [['--sandbox-cpu-seconds', sandboxCpu], ['--sandbox-wall-seconds', sandboxWall]]) {
     if (!Number.isInteger(value) || value < 1 || value > 3600) throw new Error(`${flag} must be an integer between 1 and 3600 seconds`);
   }
-  const model = options.model;
+  const model = options.model === undefined ? 'gpt-6-sol' : options.model;
   if (model !== undefined && (typeof model !== 'string' || !model || model.length > 200 || /\s|[\x00-\x1f\x7f]/u.test(model))) throw new Error('--model must be a nonempty model ID without whitespace');
   return { ...resources, profile, max_agents: maxAgents, timeout_seconds: timeout, agent_timeout_seconds: agentTimeout,
     sandbox_cpu_seconds: sandboxCpu, sandbox_wall_seconds: sandboxWall, ...(model !== undefined ? { model } : {}) };

@@ -24,7 +24,8 @@ test('authentication waiting requires a result and preserves failed/terminal sta
 });
 
 test('run validation rejects invalid profiles, budgets and empty explicit model IDs', () => {
-  assert.equal(runOptions({ model: 'gpt-6-sol' }).model, 'gpt-6-sol');
+  assert.equal(runOptions().model, 'gpt-6-sol');
+  assert.equal(runOptions({ model: 'custom-model' }).model, 'custom-model');
   for (const model of ['', ' gpt-6-sol', 'gpt-6-sol\n', 42, null]) assert.throws(() => runOptions({ model }), /model/);
   assert.throws(() => runOptions({ profile: 'unknown' }), /Profile/);
   assert.throws(() => runOptions({ timeout: '0' }), /timeout/);
