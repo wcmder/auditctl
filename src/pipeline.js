@@ -1,11 +1,12 @@
-import { readFile } from 'node:fs/promises';
+import { print, safeTerminal } from './terminal.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolve, relative } from 'node:path';
 import { run } from './process.js';
 import { withSSH } from './ssh.js';
 import { runtimeLock } from './runtime-lock.js';
-import { deflateSync } from 'node:zlib';
+import { controlPayload } from './control-payload.js';
+const loadControlPayload = controlPayload();
 import { resolveHostsFile } from './config.js';
 
 const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
@@ -62,9 +63,7 @@ export async function snapshotWorkspace(workspace, { includeData = true, hostsFi
 
 export async function remoteRequest(host, request) {
   if (request.run_id && !validRunId(request.run_id)) throw new Error('Invalid run ID');
-  const code = await readFile(new URL('../worker/audit_worker.py', import.meta.url), 'utf8');
-  const encoded = deflateSync(Buffer.from(code)).toString('base64');
-  const launcher = `import base64,zlib\nCODE=zlib.decompress(base64.b64decode('${encoded}')).decode('utf8')\nexec(compile(CODE,'<auditctl-worker>','exec'))`;
+  const launcher = await loadControlPayload();
   const output = await withSSH(host, execute => execute.request(`python3 -c ${quote(launcher)}`, JSON.stringify({ ...request, runtime_lock: runtimeLock }), request.action === 'fetch' ? { maxOutput: Infinity } : {}));
   let response;
   try { response = JSON.parse(output); }
@@ -152,7 +151,7 @@ function colorAuditStatus(message, status, color = process.stdout.isTTY === true
 
 export function formatAuditOutcome(job, color) {
   const message = `Audit ${job.status}${job.reason ? ': ' + job.reason : ''}`;
-  return colorAuditStatus(message, job.status, color);
+  return colorAuditStatus(safeTerminal(message), job.status, color);
 }
 
 export async function waitForAuthentication(host, runId, timeout, {
@@ -174,18 +173,18 @@ export async function runAudit(host, workspace, options = {}) {
   const snapshot = await snapshotWorkspace(workspace, { hostsFile: options.hostsFile, output: options.output, maxWorkspaceMib: options.maxWorkspaceMib, excludeDirs: options.excludeDirs });
   if (!snapshot.manifest.files.length) throw new Error('Workspace contains no eligible files');
   const runId = 'run-' + randomUUID().replaceAll('-', '');
-  console.log(`Checking VM authentication for ${runId}...`);
+  print(`Checking VM authentication for ${runId}...`);
   await remoteRequest(host, { action: 'upload', run_id: runId, snapshot, profile, timeout_seconds: timeout, model: options.model, ...resources });
   await remoteRequest(host, { action: 'start', run_id: runId });
   const checked = await waitForAuthentication(host, runId, timeout);
   if (checked.auth_preflight?.status !== 'passed') {
-    console.log(`Authentication check failed: ${checked.reason || checked.auth_preflight?.reason_code || 'VM job stopped before authentication completed'}`);
+    print(`Authentication check failed: ${checked.reason || checked.auth_preflight?.reason_code || 'VM job stopped before authentication completed'}`);
     if (options.detach) { process.exitCode = 2; return checked; }
     return waitForRun(host, runId, timeout, options);
   }
-  console.log(`Authentication check passed: Codex login and model request succeeded (${resources.model ?? 'Codex default model'}; Daybreak enabled).`);
-  console.log(`Run ${runId}: ${snapshot.manifest.files.length} files, ${snapshot.manifest.total_bytes} bytes; profile ${profile}; memory ${resources.memory_mib} MiB; CPU ${resources.cpu_percent}%; up to ${resources.max_concurrent_agents} concurrent agents; max ${resources.max_agents} total agents; timeout ${timeout / 60} min; agent timeout ${resources.agent_timeout_seconds / 60} min`);
-  console.log(`Started on VM. Reconnect with: auditctl status ${runId} --host ${options.hostAlias}`);
+  print(`Authentication check passed: Codex login and model request succeeded (${resources.model ?? 'Codex default model'}; Daybreak enabled).`);
+  print(`Run ${runId}: ${snapshot.manifest.files.length} files, ${snapshot.manifest.total_bytes} bytes; profile ${profile}; memory ${resources.memory_mib} MiB; CPU ${resources.cpu_percent}%; up to ${resources.max_concurrent_agents} concurrent agents; max ${resources.max_agents} total agents; timeout ${timeout / 60} min; agent timeout ${resources.agent_timeout_seconds / 60} min`);
+  print(`Started on VM. Reconnect with: auditctl status ${runId} --host ${options.hostAlias}`);
   if (options.detach) return checked;
   return waitForRun(host, runId, timeout, options);
 }
@@ -196,8 +195,8 @@ export async function resumeAudit(host, runId, options = {}) {
     request.timeout_seconds = timeoutSeconds(options.timeout);
   }
   const job = await remoteRequest(host, request);
-  console.log(`Resumed ${runId}: attempt ${job.attempt}; timeout ${job.timeout_seconds / 60} min`);
-  console.log(`Reconnect with: auditctl status ${runId} --host ${options.hostAlias}`);
+  print(`Resumed ${runId}: attempt ${job.attempt}; timeout ${job.timeout_seconds / 60} min`);
+  print(`Reconnect with: auditctl status ${runId} --host ${options.hostAlias}`);
   if (options.detach) return job;
   return waitForRun(host, runId, job.timeout_seconds, options);
 }
@@ -210,13 +209,13 @@ async function waitForRun(host, runId, timeout, options) {
     const job = await remoteRequest(host, { action: 'status', run_id: runId });
     const terminal = ['completed', 'incomplete', 'cancelled'].includes(job.status);
     if (job.status !== last || Date.now() - lastUpdate >= 30000) {
-      console.log(terminal ? formatAuditOutcome(job) : formatProgress(job));
+      console.log(terminal ? formatAuditOutcome(job) : safeTerminal(formatProgress(job)));
       last = job.status;
       lastUpdate = Date.now();
     }
     if (['completed', 'incomplete', 'cancelled'].includes(job.status)) {
       const result = await fetchRun(host, runId, options.output);
-      console.log(`Results saved to ${result.path}`);
+      print(`Results saved to ${result.path}`);
       if (job.status !== 'completed') process.exitCode = 2;
       return job;
     }

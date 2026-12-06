@@ -1,5 +1,19 @@
 # Complete workspace compliance check
 
+## Focused remediation — December 5, 2026
+
+The supplied self-audit reported no confirmed vulnerabilities. This follow-up hardens specific suspected paths and repairs the previously acknowledged C-07 reliability bug; it is not a new full compliance certification.
+
+- **Narrative provenance:** after final validation succeeds, the worker regenerates REPORT.md, FINDINGS-DETAIL.md and NEEDS-VALIDATION.md from validated findings.json under the finalization lock. Every record field is retained as literal escaped JSON; model-written draft conclusions cannot persist as final narrative conclusions. Structured claims still depend on evidence and independent agent review. architecture.md remains model-authored context. Failed runs retain drafts.
+- **Terminal display:** local CLI log, error, progress and result presentation escapes ANSI/control and bidirectional display characters. Raw evidence downloads remain unchanged. Trusted final-result colors are applied after escaping; interactive SSH output remains managed by SSH.
+- **C-07 repaired:** the client reads and syntax-checks one control payload per invocation and caches it across requests. Later local edits cannot replace that payload. Separate invocations intentionally load current code; VM service workers remain pinned.
+- **Account boundary:** documented that shared VM Unix accounts share job authority. Independent operators require separate accounts.
+- **Still needs validation:** native macOS Keychain ACL behavior for pre-existing items and unrelated local-process access to the password socket. No credential ACL migration or unverified peer-identity claim was introduced.
+
+Verification: all **40 Node test groups** passed in the VM test sandbox, including the Python regressions. The model-free VM integration suite passed resource enforcement, concurrency, final report rendering, continuation, cancellation during final validation, checkpoint/resume, retention and cleanup. No model requests were made. A first integration run exposed invalid placeholder findings in the trusted fixture; it was corrected to valid empty JSON and now asserts generated report output. Static whitespace checks passed.
+
+The older review below describes its historical source inventory and findings; this remediation supersedes its open C-07 status.
+
 ## Latest review — resource and agent-budget changes
 
 Reviewed December 5, 2026 against all twelve groups in [structure.md](structure.md).

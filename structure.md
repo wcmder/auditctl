@@ -8,8 +8,8 @@ This document describes contributor rules and current invariants. It is not a co
 
 | Area | Source of truth | Responsibilities |
 | --- | --- | --- |
-| CLI | [src/cli.js](src/cli.js) | Parse arguments, validate command usage, dispatch operations, and present errors. |
-| Local pipeline | [src/pipeline.js](src/pipeline.js) | Snapshot requests, upload, polling, progress, resume, download verification, and output destinations. |
+| CLI | [src/cli.js](src/cli.js), [src/terminal.js](src/terminal.js) | Parse arguments, validate command usage, dispatch operations, and present errors. |
+| Local pipeline | [src/pipeline.js](src/pipeline.js), [src/control-payload.js](src/control-payload.js) | Snapshot requests, upload, polling, progress, resume, download verification, and output destinations. |
 | Host configuration | [src/config.js](src/config.js), [hosts.example.json](hosts.example.json) | Host aliases, connection settings, authentication type, and validation. |
 | Credentials | [src/keyring.js](src/keyring.js), [helpers/keychain.swift](helpers/keychain.swift), [src/private-key.js](src/private-key.js) | Keychain access and private-key validation. |
 | SSH and prompts | [src/ssh.js](src/ssh.js), [src/password.js](src/password.js), [src/ssh-prompt.js](src/ssh-prompt.js), [helpers/askpass.js](helpers/askpass.js) | Host trust, authentication, isolated SSH agents, password delivery, and sudo input. |
@@ -170,6 +170,8 @@ Only the worker may mark the job completed after its independent final checks. A
 - Do not accept unfinished planned, in-progress, or candidate coverage as completed work. Preserve disclosed blocked, deferred, and out-of-scope work according to the skill contract.
 - A verified `needs_validation` finding can be final at that verdict while its deployment/evidence blocker remains unresolved. Verify the accuracy of the stated limitation; do not require it to become confirmed before its ledger unit is considered reconciled. Run consistency diagnostics even when metadata still declares incomplete, so missing links or receipts are visible.
 - Distinguish findings from gaps: only confirmed findings receive severity; needs-validation records retain their exact missing evidence or deployment fact.
+- After all final checks pass, the worker regenerates REPORT.md, FINDINGS-DETAIL.md and NEEDS-VALIDATION.md from the validated structured records before publishing completion. Render record text literally and escape invisible controls; model-authored architecture remains contextual. Incomplete runs retain drafts.
+- Escape terminal control characters in displayed logs, errors and remote values; retain original downloaded evidence. Apply result colors only after escaping.
 - Derive human-readable conclusions from the final structured records. Missing or empty findings are not proof that the target is secure.
 - Preserve validation output and trusted evidence outside the uploaded source. Structural validation does not prove every security claim correct or establish exhaustive coverage.
 
@@ -212,3 +214,7 @@ Only the worker may mark the job completed after its independent final checks. A
 | `structure.md` | Workspace ownership and maintenance rules. |
 
 Keep model-availability guidance sourced to current official documentation and separate general provider support from the authenticated account's actual access. Keep passive files distinct from executing processes in diagrams. Update the component table when adding a new execution role, and never imply that a skill package actively receives or responds to requests.
+
+Operators sharing one VM Unix account share its audit authority. Use separate Unix accounts for independent operators; run IDs are identifiers, not access credentials. Local password delivery and Keychain protection do not establish isolation from a hostile process with the same OS identity.
+
+Load and syntax-check the local control payload once per foreground invocation; reuse it across polling and control requests so later local edits cannot interrupt an active client. New invocations load current code; existing VM jobs retain their pinned worker.

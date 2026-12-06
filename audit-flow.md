@@ -461,3 +461,9 @@ sequenceDiagram
 | Job lifecycle, MCP, delegation, sandbox, and report checks | [worker/audit_worker.py](worker/audit_worker.py) |
 | Explicit VM checks without model requests | [scripts/vm-smoke.js](scripts/vm-smoke.js), [test/vm_smoke.py](test/vm_smoke.py) |
 | Regression suite in an isolated VM sandbox | [scripts/sandbox-tests.js](scripts/sandbox-tests.js) |
+
+### Authoritative final narratives
+
+After final schema, coverage and evidence checks pass, the worker renders the three finding narratives from the exact validated structured records before publishing completion. The summary counts confirmed, needs-validation and rejected records. Detail reports retain every record field in literal JSON blocks, escaping invisible Unicode controls. This prevents extra model-authored narrative claims from becoming final conclusions; it does not independently prove each record true. The architecture document remains model-authored context. Failed runs retain their draft reports for diagnosis and resume.
+
+The CLI escapes terminal controls in displayed logs and errors while preserving downloaded raw evidence. Independent operators need separate VM Unix accounts: sharing an account also shares access to its jobs and credentials.

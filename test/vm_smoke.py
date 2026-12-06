@@ -48,6 +48,7 @@ def fixed_process(command,**kwargs):
  if 'exec' not in command:return original(command,**kwargs)
  passes.append(kwargs['seconds']);stage=len(passes)
  for name in ns['REPORTS']:ns['atomic_bytes'](p/'reports'/name,b'fixed fixture')
+ ns['atomic_json'](p/'reports'/'findings.json',[])
  ns['atomic_json'](p/'reports'/'run-metadata.json',{'run_status':'complete' if stage==3 else 'incomplete','incomplete_reason':'critic found local paths'})
  ns['atomic_json'](p/'reports'/'coverage-ledger.json',[{'coverage_id':'a','status':'covered' if stage>=2 else 'deferred','starting_paths':['fixture.txt']},{'coverage_id':'b','status':'covered' if stage>=3 else 'deferred','starting_paths':['fixture.txt']}])
  return {'exit_code':0,'output':'{"type":"turn.completed"}\\n','blocker':None}
@@ -57,6 +58,8 @@ ns['audit_job'](p)
 assert ns['state'](p)['status']=='completed',ns['state'](p)
 assert ns['state'](p)['auth_preflight']['status']=='passed',ns['state'](p)
 assert len(passes)==3 and passes[-1]<=passes[0],passes
+assert 'confirmed: 0' in (p/'reports'/'REPORT.md').read_text()
+assert 'fixed fixture' not in (p/'reports'/'REPORT.md').read_text()
 (p/'continuation-result.json').write_text(json.dumps({'passes':len(passes),'model_requests':0}))
 '''
         continuation = fixture(continuation_script)

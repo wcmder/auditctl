@@ -16,6 +16,24 @@ spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
+    def test_final_narratives_are_derived_from_records_and_escape_untrusted_text(self):
+        path, _ = self.upload()
+        record = {'verdict': 'needs_validation', 'fingerprint': 'fixture',
+                  'title': 'spoof\u202e', 'description': '\n```\n# Fake conclusion'}
+        worker.atomic_json(path / 'reports' / 'findings.json', [record])
+        before = (path / 'reports' / 'findings.json').read_bytes()
+        worker.atomic_bytes(path / 'reports' / 'REPORT.md', b'Injected success narrative')
+        worker.render_final_reports(path)
+        report = (path / 'reports' / 'REPORT.md').read_text()
+        self.assertNotIn('Injected', report)
+        self.assertIn('confirmed: 0', report)
+        self.assertIn('needs_validation: 1', report)
+        detail = (path / 'reports' / 'NEEDS-VALIDATION.md').read_text()
+        self.assertNotIn('\u202e', detail)
+        self.assertIn('\\u202e', detail)
+        self.assertEqual(detail.count('\n```'), 2)
+        self.assertEqual((path / 'reports' / 'findings.json').read_bytes(), before)
+
     def test_total_agent_budget_default_enforcement_and_resume_binding(self):
         path, request = self.upload()
         self.assertEqual(worker.job_agent_capacity(path), 128)

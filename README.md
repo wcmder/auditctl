@@ -448,3 +448,7 @@ New runs use a systemd post-stop hook, so checkpoint sealing and successful-run 
 ## Current scope
 
 The pipeline supports Codex on a provisioned Ubuntu/Debian VM and local macOS Keychain credentials. Other model runtimes, automatic VM creation, live log streaming, automatic expiration of saved results, and prior-run reconciliation are not implemented. Full audits require a compatible Codex CLI; unsupported runtime flags or native tools stop the run with an explicit blocker.
+
+### Final report integrity
+
+On successful completion, auditctl generates `REPORT.md`, `FINDINGS-DETAIL.md` and `NEEDS-VALIDATION.md` from the validated `findings.json`. Detail reports retain full records as literal JSON blocks; `architecture.md` remains model-authored context. Incomplete runs retain draft reports for diagnosis and resume. Displayed logs escape terminal controls, while downloaded evidence retains its original bytes. Independent VM operators should use separate Unix accounts.

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { print, safeTerminal } from './terminal.js';
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { loadHost } from './config.js';
@@ -61,7 +62,7 @@ export async function main(args = process.argv.slice(2)) {
     'exclude-dir': { type: 'string', multiple: true },
     output: { type: 'string' }, detach: { type: 'boolean' }, json: { type: 'boolean' }, details: { type: 'boolean' }, 'max-workspace-mib': { type: 'string' }
   } });
-  if (values.help || positionals.length === 0) { console.log(help); return; }
+  if (values.help || positionals.length === 0) { print(help); return; }
   if (values['exclude-dir'] && !['preview', 'run'].includes(positionals[0])) throw new Error('--exclude-dir is supported only for preview and run');
   if (['preview', 'run', 'start', 'resume', 'status', 'logs', 'fetch', 'cancel'].includes(positionals[0])) {
     const [action, target, ...extra] = positionals;
@@ -71,15 +72,15 @@ export async function main(args = process.argv.slice(2)) {
     if (values['dry-run'] && !['preview', 'run'].includes(action)) throw new Error('--dry-run is supported for preview/run, not ' + action);
     if (action === 'preview' || values['dry-run']) {
       const snapshot = await snapshotWorkspace(target, { includeData: false, hostsFile: values['hosts-file'], maxWorkspaceMib: values['max-workspace-mib'], excludeDirs: values['exclude-dir'] });
-      if (values.json) console.log(JSON.stringify(snapshot.manifest, null, 2));
+      if (values.json) print(JSON.stringify(snapshot.manifest, null, 2));
       else {
-        console.log(`${snapshot.manifest.files.length} files, ${(snapshot.manifest.total_bytes / 1024 / 1024).toFixed(2)} MiB (${snapshot.manifest.total_bytes} bytes)`);
+        print(`${snapshot.manifest.files.length} files, ${(snapshot.manifest.total_bytes / 1024 / 1024).toFixed(2)} MiB (${snapshot.manifest.total_bytes} bytes)`);
         if (values.details) {
-          for (const file of snapshot.manifest.files) console.log(JSON.stringify(file.path));
+          for (const file of snapshot.manifest.files) print(JSON.stringify(file.path));
         }
-        console.log('Git ignore rules and built-in credential exclusions applied. Symlinks and submodules are rejected.');
-        if (values['dry-run']) console.log('Dry run: no VM connection or model request.');
-        if (values['dry-run'] && action === 'run') console.log(JSON.stringify(runOptions({ ...resources, profile: values.profile, timeout: values.timeout, model: values.model })));
+        print('Git ignore rules and built-in credential exclusions applied. Symlinks and submodules are rejected.');
+        if (values['dry-run']) print('Dry run: no VM connection or model request.');
+        if (values['dry-run'] && action === 'run') print(JSON.stringify(runOptions({ ...resources, profile: values.profile, timeout: values.timeout, model: values.model })));
       }
       return;
     }
@@ -94,10 +95,10 @@ export async function main(args = process.argv.slice(2)) {
         if (values.model || values.profile || values['memory-mib'] || values['max-concurrent-agents'] || values['agent-timeout'] !== undefined || values['cpu-percent'] !== undefined || values['sandbox-cpu-seconds'] !== undefined || values['sandbox-wall-seconds'] !== undefined || values['max-agents'] !== undefined) throw new Error('Resume preserves the original model, profile, resources, total agent budget, sandbox limits and agent timeout; only overall timeout may change');
         await resumeAudit(host, target, { timeout: values.timeout, detach: values.detach, output: values.output,
           hostAlias: values.host, policyAccessResolved: values['policy-access-resolved'] });
-      } else if (action === 'fetch') console.log(JSON.stringify(await fetchRun(host, target, values.output), null, 2));
+      } else if (action === 'fetch') print(JSON.stringify(await fetchRun(host, target, values.output), null, 2));
       else {
         const result = await remoteRequest(host, { action, run_id: target });
-        console.log(action === 'logs' ? result.log : JSON.stringify(result, null, 2));
+        print(action === 'logs' ? result.log : JSON.stringify(result, null, 2));
       }
     }
     return;
@@ -108,27 +109,27 @@ export async function main(args = process.argv.slice(2)) {
   if (!values.host) throw new Error('--host is required');
   const host = await loadHost(values.host, values['hosts-file']);
   if (command === 'remote prepare-worker') {
-    if (values['dry-run']) console.log(prepareWorkerScript);
+    if (values['dry-run']) print(prepareWorkerScript);
     else await withSSH(host, execute => execute(prepareWorkerScript, { sudo: true }));
   } else if (command === 'remote doctor') {
-    console.log(JSON.stringify(await remoteRequest(host, { action: 'doctor' }), null, 2));
+    print(JSON.stringify(await remoteRequest(host, { action: 'doctor' }), null, 2));
   } else if (command === 'credentials set') {
     if (host.auth_type === 'password' && values['key-file']) throw new Error('--key-file does not apply to password hosts');
     if (host.auth_type === 'ssh-key' && !values['key-file']) throw new Error('--key-file is required');
     const secret = host.auth_type === 'password' ? await promptPassword() : await readFile(values['key-file'], 'utf8');
     if (host.auth_type === 'ssh-key') validatePrivateKey(secret);
     await keyring('set', host, secret);
-    console.log(`Credential saved for ${values.host}`);
+    print(`Credential saved for ${values.host}`);
   } else if (command === 'credentials delete') {
     await keyring('delete', host);
-    console.log(`Credential deleted for ${values.host}`);
+    print(`Credential deleted for ${values.host}`);
   } else if (command === 'remote provision') {
     if (!values['public-key-file']) throw new Error('--public-key-file is required');
     const script = provisionScript(await readFile(values['public-key-file'], 'utf8'));
-    if (values['dry-run']) console.log(script);
+    if (values['dry-run']) print(script);
     else await withSSH(host, execute => execute(script, { sudo: true }));
   } else if (['remote bootstrap', 'remote codex login'].includes(command) && values['dry-run']) {
-    console.log(command === 'remote bootstrap' ? bootstrapScript : codexLoginScript);
+    print(command === 'remote bootstrap' ? bootstrapScript : codexLoginScript);
   } else {
     const script = command === 'remote codex login' ? codexLoginScript : command === 'remote check' ? 'set -eu\nuname -s\nid -un\n' : bootstrapScript;
     await withSSH(host, execute => execute(script));
@@ -136,5 +137,5 @@ export async function main(args = process.argv.slice(2)) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  main().catch(error => { console.error(`auditctl: ${error.message}`); process.exitCode = 1; });
+  main().catch(error => { console.error(safeTerminal(`auditctl: ${error.message}`)); process.exitCode = 1; });
 }
