@@ -73,3 +73,24 @@ test('progress shows measured activity without implying completion', () => {
   assert.match(formatProgress({ status: 'running', created_at: 100, auth_preflight: { status: 'checking' } }, 120000), /checking model authentication/);
   assert.match(formatProgress({ status: 'running', created_at: 100, coordinator_pass: 2, continuation: { pending_units: 6 } }, 120000), /coordinator pass 2; 6 coverage units queued for this pass/);
 });
+
+
+test('gateway runs require an explicit arbitrary model and preserve backend selection', () => {
+  assert.equal(runOptions().backend, 'codex');
+  assert.throws(() => runOptions({ backend: 'unknown' }), /backend/);
+  assert.throws(() => runOptions({ backend: 'gateway' }), /model/);
+  const options = runOptions({ backend: 'gateway', model: 'future-private-model-withtools' });
+  assert.equal(options.backend, 'gateway');
+  assert.equal(options.model, 'future-private-model-withtools');
+});
+
+
+test('named gateways imply gateway backend and reject conflicting or unsafe names', () => {
+  const options = runOptions({ backendGw: 'private-net', model: 'any-model' });
+  assert.equal(options.backend, 'gateway');
+  assert.equal(options.gateway_name, 'private-net');
+  assert.throws(() => runOptions({ backend: 'codex', backendGw: 'private-net' }), /backend/);
+  for (const name of ['', '../private', 'a/b', 'has space', 'x'.repeat(65)]) {
+    assert.throws(() => runOptions({ backendGw: name, model: 'any-model' }), /gateway name/);
+  }
+});

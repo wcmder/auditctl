@@ -3,6 +3,7 @@ import { print, safeTerminal } from './terminal.js';
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { loadHost } from './config.js';
+import { saveGateway, listGateways, validateGateway, gatewayName } from './gateways.js';
 import { keyring } from './keyring.js';
 import { withSSH } from './ssh.js';
 import { bootstrapScript, codexLoginScript } from './bootstrap.js';
@@ -11,10 +12,12 @@ import { pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { provisionScript, prepareWorkerScript } from './provision.js';
 import { promptPassword } from './password.js';
-import { snapshotWorkspace, runAudit, resumeAudit, remoteRequest, fetchRun, validRunId, runOptions } from './pipeline.js';
+import { snapshotWorkspace, runAudit, resumeAudit, remoteRequest, startAudit, fetchRun, validRunId, runOptions } from './pipeline.js';
 
 const help = `auditctl — remote security audit setup
 
+  auditctl gateway list [--json]
+  auditctl gateway set NAME --url HTTPS_URL [--ca-file PATH]
   auditctl credentials set --host NAME [--key-file PATH]
   auditctl credentials delete --host NAME
   auditctl remote check --host NAME
@@ -32,7 +35,7 @@ const help = `auditctl — remote security audit setup
   auditctl fetch RUN_ID --host NAME [--output PATH]
   auditctl cancel RUN_ID --host NAME
 
-Options: --hosts-file PATH (default: ./hosts.json), --model MODEL (default: gpt-6-sol),
+Options: --backend codex|gateway (default: codex), --backend-gw NAME (select a named gateway), --hosts-file PATH (default: ./hosts.json), --model MODEL (Codex default: gpt-6-sol; required for gateway),
          --timeout MINUTES (default: 180, range: 1–240),
          --agent-timeout MINUTES (default: 20, range: 1–240),
          --exclude-dir NAME (repeatable; exclude matching directory names at any depth),
@@ -51,9 +54,9 @@ Bootstrap installs Codex and the skill; it does not run an audit.
 
 export async function main(args = process.argv.slice(2)) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    host: { type: 'string' }, 'hosts-file': { type: 'string' },
+    url: { type: 'string' }, 'ca-file': { type: 'string' }, host: { type: 'string' }, 'hosts-file': { type: 'string' },
     'key-file': { type: 'string' }, 'public-key-file': { type: 'string' }, 'dry-run': { type: 'boolean' }, help: { type: 'boolean' },
-    profile: { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' }, 'agent-timeout': { type: 'string' },
+    profile: { type: 'string' }, backend: { type: 'string' }, 'backend-gw': { type: 'string' }, model: { type: 'string' }, timeout: { type: 'string' }, 'agent-timeout': { type: 'string' },
     'memory-mib': { type: 'string' }, 'max-concurrent-agents': { type: 'string' },
     'cpu-percent': { type: 'string' },
     'max-agents': { type: 'string' },
@@ -63,12 +66,35 @@ export async function main(args = process.argv.slice(2)) {
     output: { type: 'string' }, detach: { type: 'boolean' }, json: { type: 'boolean' }, details: { type: 'boolean' }, 'max-workspace-mib': { type: 'string' }
   } });
   if (values.help || positionals.length === 0) { print(help); return; }
+  if ((values.url || values['ca-file']) && positionals[0] !== 'gateway') throw new Error('--url and --ca-file apply only to gateway set');
+  if (positionals[0] === 'gateway') {
+    if (values['dry-run']) throw new Error('--dry-run is not supported for gateway commands');
+    if (positionals[1] === 'list') {
+      if (positionals.length !== 2 || values.url || values['ca-file']) throw new Error('Use gateway list [--json]');
+      const gateways = await listGateways();
+      if (values.json) print(JSON.stringify(gateways, null, 2));
+      else if (!gateways.length) print('No gateways configured. Add one with: auditctl gateway set NAME --url HTTPS_URL');
+      else {
+        print('NAME\tURL\tCA');
+        for (const gateway of gateways) print(gateway.error ? `${gateway.name}\t${gateway.error}` : `${gateway.name}\t${gateway.base_url}\t${gateway.custom_ca ? 'custom' : 'system'}`);
+      }
+      return;
+    }
+    if (positionals[1] !== 'set' || positionals.length !== 3 || !values.url) throw new Error('Use gateway set NAME --url HTTPS_URL [--ca-file PATH]');
+    gatewayName(positionals[2]);
+    const config = validateGateway({ base_url: values.url, ...(values['ca-file'] ? { ca_pem: await readFile(values['ca-file'], 'utf8') } : {}) });
+    const token = await promptPassword(process.stdin, process.stderr, 'Gateway token (hidden): ');
+    await saveGateway(positionals[2], config, token);
+    print(`Gateway ${positionals[2]} saved locally; token stored in macOS Keychain.`);
+    return;
+  }
+  if (values['backend-gw'] !== undefined && !['run', 'resume'].includes(positionals[0])) throw new Error('--backend-gw is supported only for new runs');
   if (values['exclude-dir'] && !['preview', 'run'].includes(positionals[0])) throw new Error('--exclude-dir is supported only for preview and run');
   if (['preview', 'run', 'start', 'resume', 'status', 'logs', 'fetch', 'cancel'].includes(positionals[0])) {
     const [action, target, ...extra] = positionals;
     if (!target || extra.length) throw new Error('Supply exactly one workspace path or run ID');
     const resources = { memoryMib: values['memory-mib'], maxConcurrentAgents: values['max-concurrent-agents'], agentTimeout: values['agent-timeout'], cpuPercent: values['cpu-percent'], sandboxCpuSeconds: values['sandbox-cpu-seconds'], sandboxWallSeconds: values['sandbox-wall-seconds'], maxAgents: values['max-agents'] };
-    if (action === 'run') runOptions({ ...resources, profile: values.profile, timeout: values.timeout, model: values.model });
+    if (action === 'run') runOptions({ ...resources, profile: values.profile, timeout: values.timeout, backend: values.backend, backendGw: values['backend-gw'], model: values.model });
     if (values['dry-run'] && !['preview', 'run'].includes(action)) throw new Error('--dry-run is supported for preview/run, not ' + action);
     if (action === 'preview' || values['dry-run']) {
       const snapshot = await snapshotWorkspace(target, { includeData: false, hostsFile: values['hosts-file'], maxWorkspaceMib: values['max-workspace-mib'], excludeDirs: values['exclude-dir'] });
@@ -80,22 +106,23 @@ export async function main(args = process.argv.slice(2)) {
         }
         print('Git ignore rules and built-in credential exclusions applied. Symlinks and submodules are rejected.');
         if (values['dry-run']) print('Dry run: no VM connection or model request.');
-        if (values['dry-run'] && action === 'run') print(JSON.stringify(runOptions({ ...resources, profile: values.profile, timeout: values.timeout, model: values.model })));
+        if (values['dry-run'] && action === 'run') print(JSON.stringify(runOptions({ ...resources, profile: values.profile, timeout: values.timeout, backend: values.backend, backendGw: values['backend-gw'], model: values.model })));
       }
       return;
     }
     if (!values.host) throw new Error('--host is required');
     const host = await loadHost(values.host, values['hosts-file']);
     if (action === 'run') {
-      await runAudit(host, target, { profile: values.profile, model: values.model, timeout: values.timeout,
+      await runAudit(host, target, { profile: values.profile, backend: values.backend, backendGw: values['backend-gw'], model: values.model, timeout: values.timeout,
         detach: values.detach, output: values.output, hostsFile: values['hosts-file'], hostAlias: values.host, maxWorkspaceMib: values['max-workspace-mib'], excludeDirs: values['exclude-dir'], ...resources });
     } else {
       if (!validRunId(target)) throw new Error('Invalid run ID');
       if (action === 'resume') {
-        if (values.model || values.profile || values['memory-mib'] || values['max-concurrent-agents'] || values['agent-timeout'] !== undefined || values['cpu-percent'] !== undefined || values['sandbox-cpu-seconds'] !== undefined || values['sandbox-wall-seconds'] !== undefined || values['max-agents'] !== undefined) throw new Error('Resume preserves the original model, profile, resources, total agent budget, sandbox limits and agent timeout; only overall timeout may change');
+        if (values['backend-gw'] !== undefined || values.backend || values.model || values.profile || values['memory-mib'] || values['max-concurrent-agents'] || values['agent-timeout'] !== undefined || values['cpu-percent'] !== undefined || values['sandbox-cpu-seconds'] !== undefined || values['sandbox-wall-seconds'] !== undefined || values['max-agents'] !== undefined) throw new Error('Resume preserves the original backend, gateway, model, profile, resources, total agent budget, sandbox limits and agent timeout; only overall timeout may change');
         await resumeAudit(host, target, { timeout: values.timeout, detach: values.detach, output: values.output,
           hostAlias: values.host, policyAccessResolved: values['policy-access-resolved'] });
-      } else if (action === 'fetch') print(JSON.stringify(await fetchRun(host, target, values.output), null, 2));
+      } else if (action === 'start') print(JSON.stringify(await startAudit(host, target), null, 2));
+      else if (action === 'fetch') print(JSON.stringify(await fetchRun(host, target, values.output), null, 2));
       else {
         const result = await remoteRequest(host, { action, run_id: target });
         print(action === 'logs' ? result.log : JSON.stringify(result, null, 2));

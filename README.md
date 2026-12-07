@@ -189,7 +189,7 @@ Start with a bounded quick profile:
 auditctl run /path/to/project --host audit-vm --profile quick --timeout 30
 ```
 
-`--timeout` is the maximum coordinator execution time in minutes, between 1 and 240; the default is 180. It is not a dollar or token budget. `--model MODEL` selects a Codex model; the default is `gpt-6-sol`. Audits make model requests using the VM's authenticated account, and source contents read by the agent are sent to its model provider.
+`--timeout` is the maximum coordinator execution time in minutes, between 1 and 240; the default is 180. It is not a dollar or token budget. `--model MODEL` selects a Codex model; the default is `gpt-6-sol`. Codex audits use the VM's authenticated account; gateway audits use the credential supplied from local Keychain. Source contents read by agents are sent to the selected model provider.
 
 `--agent-timeout` sets each delegated agent's limit in minutes: default 20, allowed range 1–240. Every agent is also bounded by the overall attempt time remaining. A delegated timeout still ends the audit incomplete; it does not automatically retry the failed task. Both limits appear in the run summary. For example, a two-hour run with a 30-minute per-agent limit:
 
@@ -269,6 +269,106 @@ Use a model included in your approval and supported by the VM's Codex authentica
 Shared reports, checkpoint evidence, and downloads have no auditctl-imposed file or bundle byte caps. Report reads are paginated; coordinators must follow continuation offsets to read the whole file. Report writes and MCP requests are not capped at the former 2 MiB/4 MiB thresholds. Safe filenames, no-follow regular-file checks, hash verification, atomic writes, and overwrite protection still apply.
 
 The pinned Cloudflare findings and coverage validators independently limit each structured JSON input to 5 MiB and enforce schema/collection bounds. These are upstream validation constraints, not Markdown-report or download limits. Provider token/context limits and available memory/disk also still apply; result bundles currently use buffered JSON/base64 transfer.
+
+### Use a private Gemini gateway
+
+The optional `gateway` backend uses an OpenAI-compatible HTTPS
+`/chat/completions` endpoint with a Bearer token. Model IDs are passed through;
+there is no fixed model list. The selected model must support native function
+calls. Codex remains the default backend with model `gpt-6-sol`.
+
+Configure a named gateway **locally on your Mac**:
+
+```bash
+auditctl gateway set office --url https://your-private-gateway/v1
+```
+
+The command prompts for the token without echoing it and saves it in macOS
+Keychain under service `auditctl.gateway`, account `office`. The URL is saved in
+`~/.config/auditctl/gateways/office.json` on your Mac; that JSON contains no token.
+For an internal certificate authority, add `--ca-file /path/to/internal-ca.pem`.
+The certificate is saved with the local configuration and TLS verification stays
+enabled. The worker must have private-network connectivity to the gateway.
+Run `gateway set` again to update a URL, certificate, or token.
+
+To find saved gateway names and confirm their URLs later:
+
+```bash
+auditctl gateway list
+auditctl gateway list --json
+```
+
+Listing reads local configuration only; it does not contact the gateway or read
+Keychain tokens. It shows each name, URL, and whether a custom CA is configured.
+An invalid configuration is marked so other gateways can still be listed.
+
+You can also inspect the local files directly:
+
+```bash
+ls ~/.config/auditctl/gateways/
+cat ~/.config/auditctl/gateways/office.json
+```
+
+For example, `office.json` corresponds to `--backend-gw office`. In **Keychain
+Access**, search for service `auditctl.gateway`; its account field is the gateway
+name (`office`, `genai`, or whichever name you chose). Listing configurations does
+not verify that the corresponding Keychain token exists or is still accepted.
+
+
+```bash
+auditctl run /path/to/project --host audit-vm \
+  --backend-gw office --model gemini-4-carbon-withtools \
+  --profile quick --timeout 30 --max-concurrent-agents 1
+```
+
+`--backend-gw NAME` automatically selects `--backend gateway`. Names contain 1–64
+letters, digits, underscores or hyphens, starting with a letter or digit. The name
+is saved with the job and preserved on resume; changing gateways requires a new
+run. With `--backend gateway` and no name, configure a local gateway named
+`default`. Missing local configurations never fall back to another gateway.
+
+On run/start/resume, the CLI reads the token from Keychain and sends it through
+SSH standard input. The worker stages it in a sealed anonymous Linux memory file
+and asks systemd to load it as a private service credential. The anonymous source
+closes after service startup. Agents read the systemd credential from a
+memory-backed runtime directory; systemd removes that credential when the service
+stops. The token is never placed in command arguments, environment variables,
+job/checkpoint files, reports, or persistent worker configuration. Only the
+credential directory path is passed to trusted agent processes. Target sandboxes
+do not receive that directory or credential. Worker administrators can still
+access running service credentials; memory-backed storage is not a guarantee
+against host swap or a compromised host.
+
+Detached runs keep working after SSH disconnects. A new start or resume supplies
+a fresh credential from local Keychain. Linux `memfd_create`/sealing and systemd
+`LoadCredential` support are required. The worker refuses disk-backed credential
+directories and does not fall back to home-directory token files. Existing
+worker-side `gateway.json`, named gateway JSON, and token files are no longer
+used by new workers; remove any old token copies separately after migrating.
+Existing checkpoint jobs retain their original worker implementation.
+
+The gateway receives source content read by audit agents. HTTP redirects are
+rejected and gateway HTTP error bodies are not logged.
+
+Start with a small run:
+
+```bash
+auditctl run /path/to/project --host audit-vm \
+  --backend gateway --model gemini-4-carbon-withtools \
+  --profile quick --timeout 30 --max-concurrent-agents 1
+```
+
+Authentication preflight requires the model to emit a harmless named tool call.
+The coordinator and delegated agents use the same backend/model, with the existing
+sandbox, role restrictions, evidence receipts, report validators, resource limits,
+and checkpoint continuation. Resume preserves backend/model/gateway; rotate the local token with `gateway set`. Existing provisioning/bootstrap is still needed
+for Node, the pinned skill, systemd and Bubblewrap. Gateway execution does not
+require Codex authentication or run Codex, although bootstrap still installs it.
+
+This adapter uses bounded non-streaming responses, at most 512 turns and an 8 MiB
+conversation limit per agent session. It requires native OpenAI-style tool calls;
+there is no prompt-based tool fallback or automatic request retry. Context-limit,
+provider, and transport failures leave the run incomplete for inspection/resume.
 
 ### Choose an audit profile
 

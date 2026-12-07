@@ -9,7 +9,7 @@ export function validatePassword(password) {
   return password;
 }
 
-export function promptPassword(input = process.stdin, output = process.stderr) {
+export function promptPassword(input = process.stdin, output = process.stderr, label = 'SSH password (hidden): ') {
   if (!input.isTTY || !input.setRawMode) throw new Error('Password entry requires an interactive terminal');
   return new Promise((resolve, reject) => {
     const wasRaw = input.isRaw;
@@ -33,7 +33,7 @@ export function promptPassword(input = process.stdin, output = process.stderr) {
         else secret += character;
       }
     };
-    output.write('SSH password (hidden): ');
+    output.write(label);
     input.setRawMode(true);
     input.on('data', onData);
     input.once('end', onEnd);

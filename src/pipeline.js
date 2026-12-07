@@ -7,6 +7,7 @@ import { withSSH } from './ssh.js';
 import { runtimeLock } from './runtime-lock.js';
 import { controlPayload } from './control-payload.js';
 const loadControlPayload = controlPayload();
+import { gatewayForJob } from './gateways.js';
 import { resolveHostsFile } from './config.js';
 
 const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
@@ -39,9 +40,15 @@ export function runOptions(options = {}) {
   for (const [flag, value] of [['--sandbox-cpu-seconds', sandboxCpu], ['--sandbox-wall-seconds', sandboxWall]]) {
     if (!Number.isInteger(value) || value < 1 || value > 3600) throw new Error(`${flag} must be an integer between 1 and 3600 seconds`);
   }
+  const gatewayName = options.backendGw;
+  if (gatewayName !== undefined && (typeof gatewayName !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(gatewayName))) throw new Error('--backend-gw must be a gateway name of 1–64 letters, digits, underscores or hyphens');
+  const backend = options.backend ?? (gatewayName !== undefined ? 'gateway' : 'codex');
+  if (gatewayName !== undefined && backend !== 'gateway') throw new Error('--backend-gw requires the gateway backend');
+  if (!['codex', 'gateway'].includes(backend)) throw new Error('--backend must be codex or gateway');
+  if (backend === 'gateway' && options.model === undefined) throw new Error('--model is required for the gateway backend');
   const model = options.model === undefined ? 'gpt-6-sol' : options.model;
   if (model !== undefined && (typeof model !== 'string' || !model || model.length > 200 || /\s|[\x00-\x1f\x7f]/u.test(model))) throw new Error('--model must be a nonempty model ID without whitespace');
-  return { ...resources, profile, max_agents: maxAgents, timeout_seconds: timeout, agent_timeout_seconds: agentTimeout,
+  return { ...resources, backend, ...(gatewayName !== undefined ? { gateway_name: gatewayName } : {}), profile, max_agents: maxAgents, timeout_seconds: timeout, agent_timeout_seconds: agentTimeout,
     sandbox_cpu_seconds: sandboxCpu, sandbox_wall_seconds: sandboxWall, ...(model !== undefined ? { model } : {}) };
 }
 const DOWNLOAD_NAMES = new Set(['run-metadata.json', 'architecture.md', 'coverage-ledger.json', 'findings.json', 'REPORT.md', 'FINDINGS-DETAIL.md', 'NEEDS-VALIDATION.md', 'job.json', 'manifest.json', 'runtime-lock.json', 'audit-evidence.json', 'validation.json', 'events.jsonl', 'checks.jsonl', 'checkpoint.json']);
@@ -170,23 +177,29 @@ export async function waitForAuthentication(host, runId, timeout, {
 export async function runAudit(host, workspace, options = {}) {
   const resources = runOptions(options);
   const { profile, timeout_seconds: timeout } = resources;
+  const credential = await gatewayForJob(resources);
   const snapshot = await snapshotWorkspace(workspace, { hostsFile: options.hostsFile, output: options.output, maxWorkspaceMib: options.maxWorkspaceMib, excludeDirs: options.excludeDirs });
   if (!snapshot.manifest.files.length) throw new Error('Workspace contains no eligible files');
   const runId = 'run-' + randomUUID().replaceAll('-', '');
   print(`Checking VM authentication for ${runId}...`);
   await remoteRequest(host, { action: 'upload', run_id: runId, snapshot, profile, timeout_seconds: timeout, model: options.model, ...resources });
-  await remoteRequest(host, { action: 'start', run_id: runId });
+  await remoteRequest(host, { action: 'start', run_id: runId, ...credential });
   const checked = await waitForAuthentication(host, runId, timeout);
   if (checked.auth_preflight?.status !== 'passed') {
     print(`Authentication check failed: ${checked.reason || checked.auth_preflight?.reason_code || 'VM job stopped before authentication completed'}`);
     if (options.detach) { process.exitCode = 2; return checked; }
     return waitForRun(host, runId, timeout, options);
   }
-  print(`Authentication check passed: Codex login and model request succeeded (${resources.model ?? 'Codex default model'}; Daybreak enabled).`);
+  print(`Authentication check passed: ${resources.backend === 'gateway' ? 'Gateway authentication and tool calling' : 'Codex login and model request'} succeeded (${resources.model}; ${resources.backend === 'gateway' ? 'gateway tools verified' : 'Daybreak enabled'}).`);
   console.log(blueRunSummary(`${safeTerminal(basename(resolve(workspace)))} Audit ${runId}: ${snapshot.manifest.files.length} files, ${snapshot.manifest.total_bytes} bytes; profile ${profile}; memory ${resources.memory_mib} MiB; CPU ${resources.cpu_percent}%; up to ${resources.max_concurrent_agents} concurrent agents; max ${resources.max_agents} total agents; timeout ${timeout / 60} min; agent timeout ${resources.agent_timeout_seconds / 60} min`));
   print(`Started on VM. Reconnect with: auditctl status ${runId} --host ${options.hostAlias}`);
   if (options.detach) return checked;
   return waitForRun(host, runId, timeout, options);
+}
+
+export async function startAudit(host, runId) {
+  const current = await remoteRequest(host, { action: 'status', run_id: runId });
+  return remoteRequest(host, { action: 'start', run_id: runId, ...await gatewayForJob(current) });
 }
 
 export async function resumeAudit(host, runId, options = {}) {
@@ -194,6 +207,8 @@ export async function resumeAudit(host, runId, options = {}) {
   if (options.timeout !== undefined) {
     request.timeout_seconds = timeoutSeconds(options.timeout);
   }
+  const current = await remoteRequest(host, { action: 'status', run_id: runId });
+  Object.assign(request, await gatewayForJob(current));
   const job = await remoteRequest(host, request);
   print(`Resumed ${runId}: attempt ${job.attempt}; timeout ${job.timeout_seconds / 60} min`);
   print(`Reconnect with: auditctl status ${runId} --host ${options.hostAlias}`);
