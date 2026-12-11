@@ -1,24 +1,25 @@
 # Audit flow
 
-This document follows one audit from your Mac to the VM, through the Cloudflare skill and Codex agents, and back to downloaded reports. It describes the current implementation; see [README.md](README.md) for installation and command options.
+This document follows one audit from your Mac to the VM, through the Cloudflare skill and Codex or gateway agents, and back to downloaded reports. It describes the current implementation; see [README.md](README.md) for installation and command options.
 
 ## 1. Understand the components
 
 | Component | Location | Responsibility |
 | --- | --- | --- |
 | `auditctl` CLI | Your Mac | Reads host settings, retrieves SSH credentials, snapshots the workspace, sends requests, polls status, and saves results. |
-| macOS Keychain | Your Mac | Stores the SSH password or private key under `keyring_service` and `username`. |
+| macOS Keychain | Your Mac | Stores SSH credentials and named gateway Bearer tokens. Gateway tokens use service `auditctl.gateway` and the gateway name as account. |
 | OpenSSH | Mac ↔ VM | Authenticates the VM and user and encrypts requests, source uploads, and result downloads. |
 | Python worker | VM, under `auditor` | Verifies uploads, manages jobs, executes controlled tool requests, returns source and check results to agents, enforces validation and evidence requirements, and returns results to the CLI. |
 | MCP tool bridge | VM, worker process over stdin/stdout | Connects Codex agents to the worker's restricted tools, including source reads, delegation, sandbox checks, and report writing. No public listening port. |
 | systemd user service / cgroup | VM | Keeps a job alive after SSH disconnects and limits the combined resources of the job and its descendants. |
-| Codex coordinator | VM | Uses the LLM for analysis and review, follows the audit workflow, plans coverage, delegates work, reconciles evidence, and submits shared report content through `write_report`. |
+| Audit coordinator (Codex or gateway) | VM | Uses the LLM for analysis and review, follows the audit workflow, plans coverage, delegates work, reconciles evidence, and submits shared report content through `write_report`. |
 | Cloudflare security-audit skill | Installed on the VM | Supplies methodology, report rules, domain guidance, evidence standards, schemas, and executable findings/coverage validators. Agents read its instructions; the worker runs its validators. |
-| Delegated Codex agents | VM | Use the LLM for fresh reconnaissance, hunting, criticism, and independent verification. Request source and sandbox results through MCP. |
+| Delegated agents | VM | Fresh Codex processes or Python gateway agent processes perform reconnaissance, hunting, criticism, and independent verification using the same restricted worker tools. |
+| Gateway agent runtime | VM, Python worker | Runs the model/tool loop against an OpenAI-compatible HTTPS gateway, validates function calls, and dispatches them directly to worker tools. |
 | Bubblewrap check sandbox | VM, temporary namespace per check | Runs target-controlled code with restricted files, environment, resources, and networking. |
 | Saved reports | VM, run's `reports/` directory; downloaded to your Mac | Store the coordinator's report content written through the worker. Supply findings and coverage records to validation and the final review artifacts to the user. |
 | Local schema and coverage validators | VM, installed Cloudflare skill files | Check saved findings and coverage records against the skill's report contract. The worker also checks evidence receipts and consistency before accepting completion. They do not establish that every claim is correct or every vulnerability is found. |
-| Model provider | Accessed by Codex from the VM | Performs model inference using the VM's authenticated Codex account. Source excerpts read by agents can be included in model requests. |
+| Model provider | Accessed from the VM through Codex or the configured gateway | Performs inference using Codex account authentication or a gateway Bearer token. Source excerpts and skill text read by agents can be included in model requests. |
 
 Cloudflare's contribution is the installed [security-audit-skill package](https://github.com/cloudflare/security-audit-skill). During an audit, the worker reads its local files and runs its local validators. The skill does not receive source through a separate Cloudflare audit API.
 
@@ -29,7 +30,7 @@ The Cloudflare skill provides the audit methodology; the LLM carries it out; aud
 | Layer | Provides | How it is used |
 | --- | --- | --- |
 | Cloudflare skill | Workflow, attack-class and domain guidance, evidence standards, report schemas, and executable validators. | Agents read the instructions and apply them to the source. The worker runs the validators against saved reports. |
-| Codex and the LLM | Code analysis, reasoning about trust boundaries, proposed checks, interpretation of results, and written findings. | The coordinator plans and reconciles the review; independent agents investigate and challenge claims. Codex connects the model to the available tools. |
+| Agent runtime and the LLM | Code analysis, reasoning about trust boundaries, proposed checks, interpretation of results, and written findings. | The coordinator plans and reconciles the review; independent agents investigate and challenge claims. Codex uses MCP; the gateway runtime uses native function calls dispatched directly to the same worker tools. |
 | auditctl | Workspace transfer, job management, restricted tools, sandbox enforcement, evidence receipts, validation requirements, and result collection. | The worker performs tool requests and enforces controls independently of the model's written claims. |
 
 The skill package is passive: it does not receive requests or respond. The worker reads its files and launches its validator scripts. In this diagram, arrows describe actions performed by active processes.
@@ -37,8 +38,8 @@ The skill package is passive: it does not receive requests or respond. The worke
 ```mermaid
 flowchart LR
     subgraph Processes[Active processes on the VM]
-        Agents[Codex and LLM agents]
-        Worker[auditctl worker / MCP bridge]
+        Agents[Codex or gateway model agents]
+        Worker[auditctl worker / restricted tools]
         Sandbox[Sandboxed target check]
         Validators[Validator processes launched by worker]
     end
@@ -53,7 +54,7 @@ flowchart LR
     Agents -->|Request tools, including read_skill and write_report| Worker
     Worker -->|Read files| Instructions
     Worker -->|Read files| Source
-    Worker -->|Return file contents and tool results over MCP| Agents
+    Worker -->|Return file contents and tool results| Agents
     Worker -->|Launch bounded check| Sandbox
     Sandbox -->|Return check result| Worker
     Worker -->|Write agent-submitted report content| Reports
@@ -69,15 +70,36 @@ The skill makes the review more systematic and its output easier to inspect. It 
 
 MCP is the tool-call bridge, not another audit engine. It exposes `list_files`, `read_source`, `read_skill`, `delegate`, `delegate_batch`, `read_checkpoint`, `sandbox_exec`, `write_report`, `read_report`, and `validate_reports` instead of unrestricted shell access. The server is a temporary worker process communicating through stdin/stdout on the VM, with no public listening port. Another protocol could replace MCP, but would still need to provide these controls.
 
+For the gateway backend, the Python runtime exposes the same role-filtered tools as OpenAI-compatible function definitions and calls the worker directly. It does not start an MCP server or Codex session. Both backends use the same sandbox, assignment receipts, and completion checks.
+
 ## 2. Prepare the VM once
 
 Provisioning begins with two identities: an administrator used to prepare the VM, and the unprivileged auditor account used for audits. Local host settings associate each identity with its hostname and authentication method. Their SSH credentials are stored in the Mac's Keychain.
 
 The administrator creates the auditor account, authorizes its SSH public key, installs the required operating-system and sandbox tools, and enables persistent user services. The auditor account then receives the pinned Node.js, Codex, and Cloudflare skill installation. The installed skill files are checked against the expected content digest.
 
-Codex authentication is established separately under the auditor account on the VM. A readiness check confirms sandbox isolation, aggregate resource enforcement, runtime versions, skill integrity, model login status, and the MCP bridge. These checks establish local readiness; a stored login alone does not prove that a later model request will be authorized or that the selected model supports the account's Daybreak access.
+For the Codex backend, authentication is established separately under the auditor account on the VM. A readiness check confirms sandbox isolation, aggregate resource enforcement, runtime versions, skill integrity, model login status, and the MCP bridge. These checks establish local readiness; a stored login alone does not prove that a later model request will be authorized or that the selected model supports the account's Daybreak access.
 
 The SSH credential in your Mac's Keychain and Codex authentication on the VM are separate. Bootstrap and doctor do not make an audit model request. Exact versions and the skill content digest live in [runtime-lock.json](runtime-lock.json).
+
+### Gateway setup and example
+
+For a gateway audit, provision the same VM and install the pinned skill and Node.js validators. The bootstrap command still installs Codex, but gateway execution does not require Codex login or a Codex process. Gateway runtime checks verify Node.js and the skill digest and skip the Codex version/tool-inventory checks. The VM must be able to reach the gateway.
+
+Configure the gateway on your Mac, then select it for a run:
+
+```bash
+auditctl gateway set office --url https://your-private-gateway/v1
+# For an internal CA, append: --ca-file /path/to/internal-ca.pem
+auditctl gateway list
+auditctl run /path/to/project --host audit-vm \
+  --backend-gw office --model gemini-4-carbon-withtools \
+  --profile quick --timeout 30 --max-concurrent-agents 1
+```
+
+`gateway set` prompts for a token without echoing it. Local configuration under `~/.config/auditctl/gateways/office.json` stores the URL and optional CA certificate; Keychain stores the token. `--backend-gw office` selects the gateway backend automatically. Alternatively, `--backend gateway` uses the gateway named `default`. `--model` is required and passed through to the gateway; use an available model that supports native function calls. The endpoint is the configured base URL plus `/chat/completions`, with HTTPS certificate verification enabled.
+
+On run/start/resume, the CLI retrieves the selected token and sends it over SSH for service startup. The worker supplies the credential through a sealed anonymous memory file and systemd `LoadCredential` into a private memory-backed runtime directory. The token is not saved in the upload, job state, reports, or checkpoint. Gateway agents inherit the runtime credential directory; sandboxed target checks do not receive it. Resume preserves the backend, gateway name, and model and reloads the current local credential. Changing the gateway name or model requires a new run.
 
 ## 3. Preview selects local files
 
@@ -185,7 +207,9 @@ A failed start is rolled back to a retryable uploaded snapshot when the service 
 
 If stopping an uncertain start cannot be confirmed, the job remains marked for cancellation rather than launching a second worker.
 
-## 7. The worker starts the Codex coordinator
+## 7. The worker starts the selected coordinator
+
+### Codex backend (default)
 
 Before coordinator analysis, the worker checks login status and runs a fixed authentication probe using the selected model and Daybreak setting. Codex manages credential refresh. The probe has no audit MCP tools or source content and requests only a fixed acknowledgement. It runs within the job cgroup and remaining overall timeout, with a two-minute provider-call ceiling and a separate twenty-second login-status ceiling. It makes one small model request per attempt; previews, dry runs and offline readiness checks remain model-free.
 
@@ -203,6 +227,14 @@ Audit runs disable native shell execution, native collaboration, user configurat
 
 The coordinator's audit-specific capabilities come from the worker's MCP server. MCP is the local tool-call protocol between Codex and the Python worker, carried over stdin/stdout on the VM.
 
+### Gateway backend
+
+Before analysis, a Python gateway process makes a bounded readiness request with only the `auditctl_probe` function and no project content. The request forces that function; the runtime requires exactly one valid call with empty arguments. This checks gateway authentication and native function calling, within the remaining attempt budget and a two-minute ceiling. There is no Codex login check or Daybreak setting on this path. Failure stops the attempt before audit assignments, and the CLI waits for this preflight even with `--detach`.
+
+The worker verifies the source, sandbox controls, pinned Node.js, and skill integrity, then starts the Python gateway coordinator with the audit prompt. Its custom agent loop sends conversation messages and role-filtered tool definitions to the configured model. It validates tool names and arguments before dispatching calls to the worker and adds tool results to the conversation. Only the coordinator can delegate or write shared reports. Delegated agents have read/check capabilities.
+
+The loop enforces cancellation, execution deadlines, and limits on conversation size, tool arguments, tool results, and turns. Gateway-specific limits include 512 turns, an 8 MiB serialized conversation, 4 MiB HTTP responses, 2 MiB tool results, and 256 KiB final replies. These transport limits also constrain report writes on this backend even though the shared report writer has no independent report-size cap. Provider context limits can be lower. A provider refusal or content-filter response stops execution as a policy block; HTTP failures retain the status without retaining response bodies or headers.
+
 ## 8. The coordinator reads the Cloudflare skill
 
 The coordinator calls `read_skill` to read `SKILL.md`, selected domain companions, and the report contract. These are installed files under:
@@ -210,6 +242,8 @@ The coordinator calls `read_skill` to read `SKILL.md`, selected domain companion
 ```text
 ~/.agents/skills/security-audit/
 ```
+
+Both backends receive instructions to read `SKILL.md` first. On the gateway path, the model calls the `read_skill` function and the worker returns paginated local file contents in tool messages. This is a custom agent runtime for the pinned Cloudflare skill, rather than automatic discovery of arbitrary installed skills.
 
 The skill supplies the six-phase workflow:
 
@@ -226,7 +260,7 @@ The coordinator reads workspace content using `list_files` and `read_source`. Fi
 
 ## 9. The worker delegates fresh agents
 
-The coordinator calls `delegate_batch` for independent assignments or `delegate` for one task. The worker creates a unique agent identity and assignment record per task, then starts fresh Codex processes inside the same job cgroup.
+The coordinator calls `delegate_batch` for independent assignments or `delegate` for one task. The worker creates a unique agent identity and assignment record per task, then starts fresh Codex processes or Python gateway agent processes, according to the saved backend, inside the same job cgroup.
 
 | Agent purpose | Work |
 | --- | --- |
@@ -246,7 +280,7 @@ Candidate verifiers independently challenge proposed findings and their evidence
 
 Delegated agents receive their focused task and the restricted worker tools. They cannot write shared reports, delegate further, or read checkpoint replies from other agents. Checkpoint inspection is reserved for the coordinator so independent reviews do not gain access to prior agent replies through that tool. Native Codex collaboration is disabled; delegation is implemented by auditctl's worker.
 
-Each delegated session defaults to a 20-minute limit, configurable from 1 to 240 minutes when creating a run. Its actual budget is the smaller of that setting and the overall attempt time remaining. Batch waits and the MCP request timeout accommodate the overall remaining budget rather than imposing the old ten-minute ceiling. An agent timeout is an explicit failure and stops the audit incomplete. The worker defaults to a total budget of 128 delegated assignments, configurable from 8 to 1024 at run creation. All roles and failed assignments count; the configured budget is shared across coordinator passes and resumptions and stays fixed in checkpoint configuration. `delegate_batch` runs up to four independent agents concurrently by default and returns their results together in input order. Process-held file locks enforce the shared slot limit across delegated processes. The MCP call waits for the batch, while each agent has its own MCP bridge for source reads and checks. The coordinator remains separate from these delegated slots.
+Each delegated session defaults to a 20-minute limit, configurable from 1 to 240 minutes when creating a run. Its actual budget is the smaller of that setting and the overall attempt time remaining. Batch waits and the MCP request timeout accommodate the overall remaining budget rather than imposing the old ten-minute ceiling. An agent timeout is an explicit failure and stops the audit incomplete. The worker defaults to a total budget of 128 delegated assignments, configurable from 8 to 1024 at run creation. All roles and failed assignments count; the configured budget is shared across coordinator passes and resumptions and stays fixed in checkpoint configuration. `delegate_batch` runs up to four independent agents concurrently by default and returns their results together in input order. Process-held file locks enforce the shared slot limit across delegated processes. The delegation call waits for the batch. Each Codex agent has its own MCP bridge for source reads and checks; each gateway agent dispatches function calls directly through the worker. The coordinator remains separate from these delegated slots.
 
 Each run records its configured concurrency limit (1–8 delegated agents, default 4) and whole-job memory limit (512–65536 MiB, default 4096). Setting concurrency to 1 makes delegation sequential. Independent recon, hunting, or review tasks can share a batch; verification stages that depend on earlier records remain ordered. The configured CPU percentage applies to the whole service and all descendants; 400% allows up to four cores in total. Kernel preflight and execution checks verify the configured cap, and checkpoint configuration preserves it. Sandbox CPU-time and wall-time bounds remain independent. All concurrent work shares the job's memory, CPU, and task limits; concurrency does not increase those limits. Settings are stored with the run and do not alter already-running jobs.
 
@@ -304,7 +338,7 @@ The pinned Cloudflare findings and coverage validators retain their own 5 MiB st
 
 ## 12. The worker independently checks completion
 
-After Codex exits successfully, the worker changes status to `validating` and performs the final checks outside the model session:
+After the coordinator process exits successfully, the worker changes status to `validating` and performs the final checks outside the model session:
 
 1. Recheck the uploaded source hashes.
 2. Require all seven reports to exist and be nonempty.
@@ -400,10 +434,10 @@ sequenceDiagram
     participant Keychain as Mac Keychain
     participant Worker as VM worker over SSH
     participant Systemd as User service / cgroup
-    participant Coordinator as Codex coordinator
+    participant Coordinator as Codex or gateway coordinator
     participant Skill as Passive Cloudflare skill files
     participant Validator as Worker-launched validators
-    participant Agent as Fresh Codex agent
+    participant Agent as Fresh backend agent
     participant Sandbox as Bubblewrap check
     participant Model as Model provider
 
@@ -414,15 +448,27 @@ sequenceDiagram
     CLI->>Worker: Upload snapshot, manifest, options, runtime lock
     Worker->>Worker: Verify paths, sizes, hashes, sandbox controls
     Worker-->>CLI: uploaded
-    CLI->>Worker: Request background job startup
+    opt Gateway backend
+        CLI->>Keychain: Retrieve selected gateway token
+        Keychain-->>CLI: Token for encrypted startup request
+    end
+    CLI->>Worker: Request background job startup (gateway credential if selected)
     Worker->>Systemd: Create limited persistent service
     Systemd->>Worker: Run background job
-    Worker->>Coordinator: Start restricted Codex + audit prompt + MCP
-    Coordinator->>Model: Reasoning requests using VM model authentication
+    alt Codex backend
+        Worker->>Worker: Check Codex login status
+        Worker->>Model: Fixed Codex authentication probe
+        Worker->>Coordinator: Start restricted Codex + audit prompt + MCP
+    else Gateway backend
+        Worker->>Systemd: LoadCredential via sealed memory file
+        Worker->>Model: Gateway Bearer authentication + forced function probe
+        Worker->>Coordinator: Start Python gateway tool loop + audit prompt
+    end
+    Coordinator->>Model: Reasoning requests using selected backend authentication
     Coordinator->>Worker: read_skill
     Worker->>Skill: Read pinned instructions and schema
     Note over Worker,Skill: File read only; the skill is not an agent or service
-    Worker-->>Coordinator: Audit methodology through MCP response
+    Worker-->>Coordinator: Audit methodology through backend tool response
     Coordinator->>Worker: list_files / read_source
     Worker-->>Coordinator: Paged source and metadata
     Coordinator->>Worker: delegate_batch independent tasks, or delegate one task
@@ -453,6 +499,8 @@ sequenceDiagram
 | --- | --- |
 | Command parsing and dispatch | [src/cli.js](src/cli.js) |
 | Host configuration and Keychain | [src/config.js](src/config.js), [src/keyring.js](src/keyring.js), [helpers/keychain.swift](helpers/keychain.swift) |
+| Named gateway configuration and Keychain token lookup | [src/gateways.js](src/gateways.js) |
+| Gateway HTTP/tool loop and runtime credential delivery | [worker/audit_worker.py](worker/audit_worker.py) (`gateway_loop`, `gateway_request`, `gateway_credential_source`) |
 | SSH authentication and transport | [src/ssh.js](src/ssh.js), [src/password.js](src/password.js) |
 | Source selection and snapshot hashing | [helpers/snapshot.py](helpers/snapshot.py) |
 | Upload, polling, fetch, and local bundle checks | [src/pipeline.js](src/pipeline.js) |

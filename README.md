@@ -1,8 +1,21 @@
 # auditctl
 
-Run source security audits on a remote Linux VM: select a local workspace, upload a hashed snapshot, run Codex through a restricted worker, and download validated reports. JSON host mappings and macOS Keychain hold connection settings and credentials. The Node.js CLI uses standard-library Python workers and a small Swift Keychain helper.
+auditctl runs AI-assisted source security audits on a remote Linux VM. The current CLI runs on a macOS client, using Keychain for credentials. It snapshots a local workspace, uploads it over SSH, coordinates independent agents to investigate the code, and downloads findings, coverage records, and reports after worker validation.
 
-The audit methodology, report schema, and findings/coverage validators come from **[Cloudflare's security-audit-skill](https://github.com/cloudflare/security-audit-skill)**, a required remote dependency. auditctl supplies workspace transfer, isolated execution, job management, and result retrieval; Codex follows the skill to perform the audit.
+The audit methodology, report schemas, and findings/coverage validators come from **[Cloudflare's security-audit-skill](https://github.com/cloudflare/security-audit-skill)**. auditctl provides the agent runtime integration, restricted tools, execution isolation, evidence tracking, and job lifecycle. Choose the default **Codex backend** or a **private OpenAI-compatible HTTPS gateway** with a model that supports native function calls.
+
+## Capabilities
+
+- **Audit depth:** `quick`, `standard`, and `deep` profiles apply the skill's workflow for reconnaissance, investigation, coverage criticism, and independent finding verification.
+- **Independent agents:** A coordinator delegates focused assignments with configurable concurrency, total assignment budgets, and per-agent timeouts. Both backends read the same installed skill through restricted worker tools.
+- **Controlled source transfer:** Preview selected files before upload. Git ignore rules, explicit exclusions, and credential-file exclusions shape a hashed snapshot that stays fixed for the run.
+- **Isolated execution:** Audits run under an unprivileged VM account in persistent systemd services. Shared memory, CPU, and time limits cover the job; target checks run in disposable Bubblewrap sandboxes with networking disabled.
+- **Evidence and reports:** Track source reads, assignments, sandbox checks, coverage, and verification decisions. Completion requires schema, source-consistency, coverage, and evidence checks. Download structured JSON findings and Markdown reports with confirmed, needs-validation, and rejected records.
+- **Job control and recovery:** Monitor progress, detach, cancel, fetch results, and explicitly resume retained incomplete or cancelled runs from verified checkpoints.
+- **Credential management:** Keep SSH credentials and named gateway tokens in macOS Keychain. Gateway credentials reach the VM through encrypted SSH and private, memory-backed systemd runtime credentials.
+- **Pinned audit dependencies:** Bootstrap installs the Cloudflare skill once for reuse. Runs verify its pinned content digest; missing or changed installations require bootstrap rather than an automatic reinstall.
+
+The local Node.js CLI uses standard-library Python workers and a small Swift Keychain helper. Validation checks report structure and evidence consistency; audit results still depend on model analysis and available source and execution context.
 
 See [audit-flow.md](audit-flow.md) for the step-by-step CLI, VM, job, Cloudflare skill, agent, sandbox, and report flow, including sequence and lifecycle diagrams.
 
@@ -34,13 +47,13 @@ Remote: Ubuntu/Debian on x86_64 or ARM64, SSH access through an existing adminis
 | Dependency | Purpose | Setup |
 | --- | --- | --- |
 | [Cloudflare security-audit-skill](https://github.com/cloudflare/security-audit-skill) | Required audit instructions, domain companions, `report-schema.json`, `validate-findings.cjs`, and `validate-coverage-ledger.cjs`. Defines the `quick`, `standard`, and `deep` workflows. | Bootstrap installs the pinned Git revision on the VM at `~/.agents/skills/security-audit`. Its SHA-256 content digest is checked before audits. |
-| [OpenAI Codex CLI](https://developers.openai.com/codex/cli/) and model access | Executes the skill's reasoning, tool calls, and independent agent assignments. | Bootstrap installs the pinned CLI version; `auditctl remote codex login --host audit-vm` authenticates it separately. Provider policy/access requirements still apply. |
+| [OpenAI Codex CLI](https://developers.openai.com/codex/cli/) and model access | Executes reasoning, tool calls, and independent assignments for the default Codex backend. Gateway audits use the Python worker's model/tool loop instead. | Bootstrap installs the pinned CLI version; `auditctl remote codex login --host audit-vm` authenticates it separately. Provider policy/access requirements still apply. |
 | [Skills CLI](https://github.com/vercel-labs/skills) | Installs the Cloudflare skill for Codex. Required during bootstrap. | Bootstrap invokes the exact version recorded in `runtime-lock.json`. |
 | Node.js/npm, Python 3, and Git | Run the CLI, VM worker, source selection, and report validators; fetch/install pinned tools. | Install Node.js, Python 3, and Git locally. Provisioning installs the VM prerequisites and pinned Node.js distribution. |
 | Bubblewrap, util-linux, and systemd with cgroup v2 | Enforce target-check isolation and aggregate job resource limits. | Provisioning installs/configures the VM tools; `remote doctor` verifies their controls. |
 | OpenSSH and macOS Keychain/Swift | Encrypt VM transport and retrieve locally stored SSH credentials. | Local prerequisites; save credentials with `auditctl credentials set`. |
 
-Cloudflare's skill is an instruction and validation package, rather than a standalone scanner executable. It depends on the Codex agent and model to investigate source code. The worker reads the installed skill through its restricted bridge and runs its validators before accepting a completed audit.
+Cloudflare's skill is an instruction and validation package, rather than a standalone scanner executable. It depends on the selected agent runtime and model to investigate source code. The worker reads the installed skill through its restricted bridge and runs its validators before accepting a completed audit.
 
 Exact tool versions, the Cloudflare repository URL and Git commit, and the installed skill content hash are recorded in [runtime-lock.json](runtime-lock.json). Upgrading that file is a deliberate dependency change; bootstrap and doctor keep the VM aligned with it. The skill's own license and accompanying files are included in its upstream repository.
 
